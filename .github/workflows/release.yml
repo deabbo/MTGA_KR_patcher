@@ -1,0 +1,40 @@
+name: Package and publish patcher
+on:
+  push:
+    branches: ['release/v*']
+permissions:
+  contents: read
+jobs:
+  mac:
+    uses: ./.github/workflows/build-mac.yml
+  windows:
+    uses: ./.github/workflows/build-windows.yml
+  android:
+    uses: ./.github/workflows/build-android.yml
+    secrets: inherit
+  publish:
+    needs: [mac, windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish verified artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python -c 'import ast; print(next(n.value.value for n in ast.parse(open("app/mtga_KR_patcher.py").read()).body if isinstance(n,ast.Assign) and getattr(n.targets[0],"id","")=="__version__"))')
+          test "$GITHUB_REF_NAME" = "release/v$version"
+          test -s packages/mtga_KR_patcher.exe
+          test -s packages/mtga_KR_patcher_mac.zip
+          notes="한국어 누락 문구 자동 복구, 기존 영어 대체 데이터 재처리, GitHub 교정 파일 적용. macOS에서는 압축을 풀고 Raw 폴더에 앱을 넣어 실행하세요."
+          if [ ! -f packages/mtga_KR_patcher.apk ]; then
+            notes="$notes 이번 배포는 Windows와 macOS용입니다. Android 이전 버전은 v1.8.2에서 받을 수 있습니다."
+          fi
+          gh release create "v$version" packages/* --target "$GITHUB_SHA" --title "MTGA KR Patcher v$version" --notes "$notes" --latest

@@ -1,43 +1,37 @@
-name: Build and Upload Mac Release
-
-# 깃허브에서 새로운 Release가 '발행(published)'되었을 때 이 작업이 실행됩니다.
-on:
-  release:
-    types: [published]
-
+name: Verified macOS package
+on: workflow_call
 permissions:
-  contents: write # 릴리즈 페이지에 파일을 업로드하기 위한 권한 설정
-
+  contents: read
 jobs:
-  build-mac:
+  mac:
     runs-on: macos-latest
-
+    timeout-minutes: 25
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.11'
-
-    - name: Install Dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install pyinstaller PySide6 requests
-
-    - name: Build with PyInstaller
-      run: |
-        pyinstaller --noconfirm --windowed --target-arch universal2 --icon=app/logo.png app/mtga_KR_patcher.py
-
-    - name: Zip the Application
-      run: |
-        cd dist
-        zip -r mtga_KR_patcher_mac.zip mtga_KR_patcher.app
-
-    - name: Upload Zip to Release Assets
-      uses: softprops/action-gh-release@v2
-      with:
-        files: dist/mtga_KR_patcher_mac.zip
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pyinstaller PySide6 requests Pillow
+      - name: Check Python and Android recovery SQL
+        run: python -m unittest -v test_recovery
+      - name: Build universal app and archive with symlinks
+        run: |
+          pyinstaller --noconfirm --windowed --target-arch universal2 --icon=app/logo.png app/mtga_KR_patcher.py
+          ditto -c -k --keepParent dist/mtga_KR_patcher.app dist/mtga_KR_patcher_mac.zip
+      - name: Run extracted app twice through the patch pipeline
+        run: |
+          mkdir -p "$RUNNER_TEMP/패치 test"
+          ditto -x -k dist/mtga_KR_patcher_mac.zip "$RUNNER_TEMP/패치 test"
+          app="$RUNNER_TEMP/패치 test/mtga_KR_patcher.app"
+          bin="$app/Contents/MacOS/mtga_KR_patcher"
+          lipo -verify_arch arm64 x86_64 "$bin"
+          codesign --verify --deep "$app"
+          "$bin" --self-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/mtga_KR_patcher_mac.zip
+          compression-level: 0
+          if-no-files-found: error

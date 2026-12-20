@@ -13,7 +13,7 @@ import java.text.Normalizer
  *   2) patchCardText             <- 카드 오역 + 이스케이프 정리
  *   3) patchSneakKeyword         <- '기습' -> '잠행'  (순서 변경됨)
  *   4) patchVanishingKeyword     <- '소실' -> '사라짐' (순서 변경됨)
- *   5) patchNoTranslationNeeded  <- '#NoTranslationNeeded' 영문 복구 (순서 변경됨)
+ *   5) patchNoTranslationNeeded  <- '#NoTranslationNeeded' 한국어 우선 복구 (순서 변경됨)
  *
  * [예외처리 보강]
  * 각 함수는 이제 withDatabase() 헬퍼로 감싸서, 게임 업데이트로 테이블/컬럼이
@@ -206,40 +206,124 @@ object LocalizationPatcher {
         }
     }
 
-    // --- '#NoTranslationNeeded' 영문 복구 ---
-    // PC의 patch_no_translation_needed()에 대응
+    // Keep the SQL identical to the desktop patcher. Read every candidate before writing.
+    private const val RECOVERY_SQL = """
+WITH RECURSIVE
+lists(title, rest) AS (
+    SELECT TitleId, AbilityIds || ',' FROM Cards WHERE AbilityIds <> ''
+    UNION ALL
+    SELECT TitleId, HiddenAbilityIds || ',' FROM Cards WHERE HiddenAbilityIds <> ''
+),
+pairs(title, pair, rest) AS (
+    SELECT title, '', rest FROM lists
+    UNION ALL
+    SELECT title, substr(rest, 1, instr(rest, ',') - 1), substr(rest, instr(rest, ',') + 1)
+    FROM pairs WHERE rest <> ''
+),
+edges AS (
+    SELECT DISTINCT title, CAST(substr(pair, 1, instr(pair, ':') - 1) AS INTEGER) AS aid,
+           CAST(substr(pair, instr(pair, ':') + 1) AS INTEGER) AS target
+    FROM pairs WHERE instr(pair, ':') > 1
+      AND pair NOT GLOB '*[^0-9:]*' AND pair NOT LIKE '%:%:%' AND pair NOT LIKE '%:'
+),
+candidates AS (
+    SELECT a.TextId AS id, lower(replace(e.Loc, char(10), '')) AS template,
+           lower(replace(t.Loc, char(10), '')) AS rendered,
+           lower(n.Loc) AS card_name, k.Loc AS translation,
+           (length(e.Loc) - length(replace(e.Loc, 'CARDNAME', ''))) / 8 AS slots
+    FROM edges x
+    JOIN Abilities a ON a.Id = x.aid
+    JOIN Localizations_koKR dest ON dest.LocId = a.TextId AND dest.Formatted = 1
+    JOIN Localizations_enUS e ON e.LocId = a.TextId AND e.Formatted = 1
+    LEFT JOIN Localizations_enUS t ON t.LocId = x.target AND t.Formatted = 1
+    LEFT JOIN Localizations_koKR k ON k.LocId = x.target AND k.Formatted = 1
+    LEFT JOIN Localizations_enUS n ON n.LocId = x.title AND n.Formatted = 1
+    WHERE (dest.Loc = '#NoTranslationNeeded' OR dest.Loc = e.Loc)
+      AND x.target <> a.TextId AND e.Loc <> '' AND e.Loc NOT LIKE '#%'
+),
+bindings AS (
+    SELECT *, substr(rendered, instr(template, 'cardname'),
+           8 + (length(rendered) - length(template)) / nullif(slots, 0)) AS token
+    FROM candidates
+),
+exact_sentences AS (
+    SELECT e.Loc AS sentence, min(k.Loc) AS korean
+    FROM Localizations_enUS e JOIN Localizations_koKR k USING (LocId, Formatted)
+    WHERE e.Formatted = 1 AND k.Loc GLOB '*[가-힣]*' AND k.Loc NOT LIKE '#%'
+      AND e.Loc NOT LIKE '%CARDNAME%' AND e.Loc LIKE '%.'
+    GROUP BY e.Loc HAVING count(DISTINCT k.Loc) = 1
+),
+matched AS (
+SELECT id, min(translation) AS korean
+FROM bindings
+GROUP BY id
+HAVING count(DISTINCT translation) = 1 AND min(CASE
+    WHEN translation GLOB '*[가-힣]*' AND translation NOT LIKE '#%'
+     AND (template = rendered OR (slots > 0 AND length(token) > 0
+          AND replace(template, 'cardname', token) = rendered
+          AND (token = card_name OR substr(card_name, 1, length(token) + 1) = token || ','
+               OR (length(token) >= 3 AND substr(card_name, 1, length(token) + 1) = token || ' ')
+               OR token IN ('this creature','this artifact','this land','this enchantment',
+                            'this equipment','this vehicle','this token','this saga','this case',
+                            'this siege','this class','this aura','this room','this spacecraft'))))
+    THEN 1 ELSE 0 END) = 1
+)
+SELECT id, korean FROM matched
+UNION ALL
+SELECT DISTINCT a.TextId, x.korean
+FROM Abilities a
+JOIN Localizations_enUS e ON e.LocId = a.TextId AND e.Formatted = 1
+JOIN Localizations_koKR k ON k.LocId = a.TextId AND k.Formatted = 1
+JOIN exact_sentences x ON x.sentence = e.Loc
+WHERE (k.Loc = '#NoTranslationNeeded' OR k.Loc = e.Loc)
+  AND a.TextId NOT IN (SELECT id FROM matched)
+"""
+    private const val RECOVERY_UPDATE = """
+UPDATE Localizations_koKR SET Loc = ?
+WHERE LocId = ? AND Formatted = 1
+  AND (Loc = '#NoTranslationNeeded' OR Loc = (
+      SELECT e.Loc FROM Localizations_enUS e
+      WHERE e.LocId = Localizations_koKR.LocId AND e.Formatted = 1
+  ))
+"""
+    private const val ENGLISH_FALLBACK = """
+UPDATE Localizations_koKR
+SET Loc = (
+    SELECT e.Loc FROM Localizations_enUS e
+    WHERE e.LocId = Localizations_koKR.LocId AND e.Formatted = Localizations_koKR.Formatted
+)
+WHERE Loc = '#NoTranslationNeeded'
+  AND EXISTS (
+    SELECT 1 FROM Localizations_enUS e
+    WHERE e.LocId = Localizations_koKR.LocId AND e.Formatted = Localizations_koKR.Formatted
+      AND trim(e.Loc) <> '' AND e.Loc NOT LIKE '#%'
+  )
+"""
+
     fun patchNoTranslationNeeded(dbFile: File, log: (String) -> Unit) {
-        log("  - '#NoTranslationNeeded' 영문 텍스트 복구 시작...")
-        withDatabase(dbFile, log, "영문 복구") { db ->
-            val count = db.rawQuery(
-                "SELECT COUNT(*) FROM Localizations_koKR WHERE Loc = '#NoTranslationNeeded'", null
-            ).use { it.moveToFirst(); it.getInt(0) }
-
-            if (count == 0) {
-                log("    - 변경할 '#NoTranslationNeeded' 텍스트가 없습니다.")
-                return@withDatabase
+        withDatabase(dbFile, log, "누락 문구 복구") { db ->
+            val columns = mutableSetOf<String>()
+            db.rawQuery("PRAGMA table_info(Cards)", null).use {
+                while (it.moveToNext()) columns.add(it.getString(1))
             }
-            log("    - 총 ${count}개의 누락된 텍스트를 영문으로 복구합니다.")
-
-            db.execSQL(
-                """
-                UPDATE Localizations_koKR
-                SET Loc = (
-                    SELECT Loc FROM Localizations_enUS
-                    WHERE Localizations_enUS.LocId = Localizations_koKR.LocId
-                      AND Localizations_enUS.Formatted = Localizations_koKR.Formatted
-                )
-                WHERE Loc = '#NoTranslationNeeded'
-                  AND EXISTS (
-                      SELECT 1 FROM Localizations_enUS
-                      WHERE Localizations_enUS.LocId = Localizations_koKR.LocId
-                        AND Localizations_enUS.Formatted = Localizations_koKR.Formatted
-                  )
-                """.trimIndent()
-            )
-            val updatedCount = db.rawQuery("SELECT changes()", null)
-                .use { it.moveToFirst(); it.getInt(0) }
-            log("  - 총 ${updatedCount}개 항목 복구 완료.")
+            val query = if ("HiddenAbilityIds" in columns) RECOVERY_SQL
+                        else RECOVERY_SQL.replace("HiddenAbilityIds", "NULL")
+            val candidates = mutableListOf<Pair<Long, String>>()
+            if ("AbilityIds" in columns) {
+                db.rawQuery(query, null).use {
+                    while (it.moveToNext()) candidates.add(it.getLong(0) to it.getString(1))
+                }
+            }
+            var korean = 0
+            db.compileStatement(RECOVERY_UPDATE).use { statement ->
+                for ((id, text) in candidates) {
+                    statement.bindString(1, text)
+                    statement.bindLong(2, id)
+                    korean += statement.executeUpdateDelete()
+                }
+            }
+            val english = db.compileStatement(ENGLISH_FALLBACK).use { it.executeUpdateDelete() }
+            log("  - 누락 문구 복구 완료 (한국어 ${korean}건, 영어 대체 ${english}건)")
         }
     }
 
