@@ -34,9 +34,9 @@ class MainActivity : AppCompatActivity() {
         private const val PREF_GUIDE_SHOWN = "guide_shown"
 
         private const val CLIENT_JSON_URL =
-            "https://docs.google.com/uc?export=download&id=1oOqAmmoyJ9FJZsrWccMoLjMchAatWtou&confirm=t"
+            "https://raw.githubusercontent.com/deabbo/MTGAPI_Ko/main/corrections/client.json"
         private const val CARD_JSON_URL =
-            "https://docs.google.com/uc?export=download&id=1pSF_YCV0NPuy240Rtt0bzOmr1GyE5HMd&confirm=t"
+            "https://raw.githubusercontent.com/deabbo/MTGAPI_Ko/main/corrections/cards.json"
     }
 
     private lateinit var statusText: TextView

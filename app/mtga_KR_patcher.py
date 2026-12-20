@@ -432,7 +432,7 @@ def run_localization_patch(log_callback):
         log_callback(f"클라이언트 파일을 찾지 못했습니다. UI 관련 패치를 건너뜁니다.")
     else:
         log_callback("UI 번역 데이터 불러오는중...")
-        client_json_url = "https://docs.google.com/uc?export=download&id=1oOqAmmoyJ9FJZsrWccMoLjMchAatWtou&confirm=t"
+        client_json_url = "https://raw.githubusercontent.com/deabbo/MTGAPI_Ko/main/corrections/client.json"
         client_values_to_update = fetch_json_from_url(client_json_url, log_callback)
         
         if client_values_to_update:
@@ -453,7 +453,7 @@ def run_localization_patch(log_callback):
             log_callback("UI 번역 데이터를 가져오지 못했습니다.")
 
     # 2. 카드 오역 수정
-    patch_card_text(log_callback, "https://docs.google.com/uc?export=download&id=1pSF_YCV0NPuy240Rtt0bzOmr1GyE5HMd&confirm=t")
+    patch_card_text(log_callback, "https://raw.githubusercontent.com/deabbo/MTGAPI_Ko/main/corrections/cards.json")
 
     patch_sneak_keyword(log_callback)
     patch_vanishing_keyword(log_callback)
