@@ -26,9 +26,11 @@ jobs:
           ditto -x -k dist/mtga_KR_patcher_mac.zip "$RUNNER_TEMP/패치 test"
           app="$RUNNER_TEMP/패치 test/mtga_KR_patcher.app"
           bin="$app/Contents/MacOS/mtga_KR_patcher"
-          lipo -verify_arch arm64 x86_64 "$bin"
+          lipo "$bin" -archs
+          lipo "$bin" -verify_arch arm64 x86_64
           codesign --verify --deep "$app"
           "$bin" --self-test
+          echo "Verified GUI startup, Korean recovery, English fallback, GitHub corrections and second pass."
       - uses: actions/upload-artifact@v4
         with:
           name: mac
