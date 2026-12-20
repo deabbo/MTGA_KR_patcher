@@ -207,3 +207,7 @@ __marimo__/
 runtime/ 
 apk_test.ipynb
 mtga_KR_patcher.spec
+
+# Local Android signing material
+*.keystore
+*.jks

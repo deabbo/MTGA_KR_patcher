@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, Signal, QThread, QTimer
 from PySide6.QtGui import QTextCursor
 
 # --- Auto-Update Logic ---
-__version__ = "1.8.2"
+__version__ = "1.8.3"
 # NOTE: 이 URL들은 GitHub 저장소의 메인 브랜치에 있는 원본 파일을 가리킵니다.
 VERSION_CHECK_URL = "https://raw.githubusercontent.com/deabbo/MTGA_KR_patcher/main/version.json"
 SCRIPT_UPDATE_URL = "https://raw.githubusercontent.com/deabbo/MTGA_KR_patcher/main/app/mtga_KR_patcher.py"
@@ -40,7 +40,7 @@ def check_for_updates():
         response.raise_for_status()
         latest_version = response.json()["version"]
 
-        if latest_version > __version__:
+        if tuple(map(int, latest_version.split("."))) > tuple(map(int, __version__.split("."))):
             msg_box = QMessageBox()
             msg_box.setIcon(QMessageBox.Information)
             msg_box.setWindowTitle("새 버전 알림")
@@ -86,38 +86,35 @@ del "%~f0"
                         sys.exit(0)
                         
                     elif platform.system() == "Darwin":
-                        # === 맥(macOS) 전용 업데이트 로직 ===
-                        # 맥 환경에서는 앱 번들(.app) 구조를 가지므로, sys.executable의 상위 경로인 .app 자체를 교체해야 합니다.
-                        app_path = exe_path.split('.app/')[0] + '.app' if '.app/' in exe_path else exe_path
-                        app_dir = os.path.dirname(app_path)
-                        zip_path = os.path.join(app_dir, "update.zip")
-                        
-                        print(f"Downloading Mac update from {EXE_UPDATE_URL}...")
-                        exe_response = requests.get(EXE_UPDATE_URL, timeout=30)
-                        exe_response.raise_for_status()
-                        
-                        with open(zip_path, 'wb') as f:
-                            f.write(exe_response.content)
-                            
-                        # 맥용 쉘 스크립트 작성 (.sh)
-                        sh_path = os.path.join(app_dir, "update.sh")
-                        sh_content = f"""#!/bin/bash
-                        sleep 2
-                        rm -rf "{app_path}"
-                        unzip -q "{zip_path}" -d "{app_dir}"
-                        open "{app_path}"
-                        rm "{zip_path}"
-                        rm "$0"
-                        """
-                        with open(sh_path, "w", encoding="utf-8") as f:
-                            f.write(sh_content)
-                        
-                        # 스크립트 실행 권한 부여
-                        os.chmod(sh_path, 0o755)
-                        
-                        QMessageBox.information(None, "업데이트 준비 완료", "프로그램이 종료된 후 최신 버전으로 자동 교체 및 재실행됩니다.")
-                        
-                        subprocess.Popen([sh_path], shell=True)
+                        import tempfile
+                        from pathlib import Path
+
+                        current = Path(exe_path).parents[2]
+                        if current.suffix != ".app":
+                            raise ValueError("Expected a macOS app bundle")
+                        stage = Path(tempfile.mkdtemp(prefix=".mtga-update-", dir=current.parent))
+                        archive = stage / "update.zip"
+                        response = requests.get(EXE_UPDATE_URL, timeout=120)
+                        response.raise_for_status()
+                        archive.write_bytes(response.content)
+                        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(stage)], check=True)
+                        replacement = stage / "mtga_KR_patcher.app"
+                        if not os.access(replacement / "Contents/MacOS/mtga_KR_patcher", os.X_OK):
+                            raise ValueError("Incomplete macOS update")
+                        archive.unlink()
+                        QMessageBox.information(None, "업데이트 준비 완료", "종료 후 새 버전을 시작합니다.")
+                        # Use positional arguments for paths and keep the previous app for rollback.
+                        swap = """sleep 2
+mv "$1" "$3" || exit 1
+if ! mv "$2" "$1"; then
+    mv "$3" "$1"
+    exit 1
+fi
+/usr/bin/open "$1"
+"""
+                        subprocess.Popen(["/bin/sh", "-c", swap, "update", str(current),
+                                          str(replacement), str(stage / "previous.app")],
+                                         start_new_session=True)
                         sys.exit(0)
 
                 else:
@@ -177,7 +174,7 @@ def find_and_set_mtga_path(log_callback):
         # exe_path 예시: /Users/.../Raw/mtga_KR_patcher.app/Contents/MacOS/mtga_KR_patcher
         if platform.system() == "Darwin" and ".app/Contents/MacOS" in exe_path:
             # .app 패키지 자체의 경로를 추출한 뒤, 그 .app이 들어있는 상위 폴더(Raw)를 base_path로 지정
-            app_bundle_path = exe_path.split('.app/Contents/MacOS')[0] + '.app'
+            app_bundle_path = exe_path.rsplit('.app/Contents/MacOS', 1)[0] + '.app'
             base_path = os.path.dirname(app_bundle_path)
         else:
             base_path = os.path.dirname(exe_path)
@@ -355,7 +352,7 @@ def run_english_name_patch(log_callback):
 
    
 def fetch_json_from_url(url, log_callback):
-    try: response = requests.get(url); response.raise_for_status(); return response.json()
+    try: response = requests.get(url, timeout=30); response.raise_for_status(); return response.json()
     except requests.exceptions.RequestException as e: log_callback(f"웹에서 데이터를 가져오는 중 오류 발생: {e}"); return None
 
 def formatting_for_2(text): return unicodedata.normalize('NFD', text)
@@ -580,65 +577,127 @@ def patch_vanishing_keyword(log_callback):
     finally:
         if conn: conn.close()
 
+# Cards entries are abilityId:displayTextId. Shared abilities can have different
+# translations. Only use unanimous Korean with equivalent English templates.
+RECOVERY_SQL = """
+WITH RECURSIVE
+lists(title, rest) AS (
+    SELECT TitleId, AbilityIds || ',' FROM Cards WHERE AbilityIds <> ''
+    UNION ALL
+    SELECT TitleId, HiddenAbilityIds || ',' FROM Cards WHERE HiddenAbilityIds <> ''
+),
+pairs(title, pair, rest) AS (
+    SELECT title, '', rest FROM lists
+    UNION ALL
+    SELECT title, substr(rest, 1, instr(rest, ',') - 1), substr(rest, instr(rest, ',') + 1)
+    FROM pairs WHERE rest <> ''
+),
+edges AS (
+    SELECT DISTINCT title, CAST(substr(pair, 1, instr(pair, ':') - 1) AS INTEGER) AS aid,
+           CAST(substr(pair, instr(pair, ':') + 1) AS INTEGER) AS target
+    FROM pairs WHERE instr(pair, ':') > 1
+      AND pair NOT GLOB '*[^0-9:]*' AND pair NOT LIKE '%:%:%' AND pair NOT LIKE '%:'
+),
+candidates AS (
+    SELECT a.TextId AS id, lower(replace(e.Loc, char(10), '')) AS template,
+           lower(replace(t.Loc, char(10), '')) AS rendered,
+           lower(n.Loc) AS card_name, k.Loc AS translation,
+           (length(e.Loc) - length(replace(e.Loc, 'CARDNAME', ''))) / 8 AS slots
+    FROM edges x
+    JOIN Abilities a ON a.Id = x.aid
+    JOIN Localizations_koKR dest ON dest.LocId = a.TextId AND dest.Formatted = 1
+    JOIN Localizations_enUS e ON e.LocId = a.TextId AND e.Formatted = 1
+    LEFT JOIN Localizations_enUS t ON t.LocId = x.target AND t.Formatted = 1
+    LEFT JOIN Localizations_koKR k ON k.LocId = x.target AND k.Formatted = 1
+    LEFT JOIN Localizations_enUS n ON n.LocId = x.title AND n.Formatted = 1
+    WHERE (dest.Loc = '#NoTranslationNeeded' OR dest.Loc = e.Loc)
+      AND x.target <> a.TextId AND e.Loc <> '' AND e.Loc NOT LIKE '#%'
+),
+bindings AS (
+    SELECT *, substr(rendered, instr(template, 'cardname'),
+           8 + (length(rendered) - length(template)) / nullif(slots, 0)) AS token
+    FROM candidates
+),
+exact_sentences AS (
+    SELECT e.Loc AS sentence, min(k.Loc) AS korean
+    FROM Localizations_enUS e JOIN Localizations_koKR k USING (LocId, Formatted)
+    WHERE e.Formatted = 1 AND k.Loc GLOB '*[가-힣]*' AND k.Loc NOT LIKE '#%'
+      AND e.Loc NOT LIKE '%CARDNAME%' AND e.Loc LIKE '%.'
+    GROUP BY e.Loc HAVING count(DISTINCT k.Loc) = 1
+),
+matched AS (
+SELECT id, min(translation) AS korean
+FROM bindings
+GROUP BY id
+HAVING count(DISTINCT translation) = 1 AND min(CASE
+    WHEN translation GLOB '*[가-힣]*' AND translation NOT LIKE '#%'
+     AND (template = rendered OR (slots > 0 AND length(token) > 0
+          AND replace(template, 'cardname', token) = rendered
+          AND (token = card_name OR substr(card_name, 1, length(token) + 1) = token || ','
+               OR (length(token) >= 3 AND substr(card_name, 1, length(token) + 1) = token || ' ')
+               OR token IN ('this creature','this artifact','this land','this enchantment',
+                            'this equipment','this vehicle','this token','this saga','this case',
+                            'this siege','this class','this aura','this room','this spacecraft'))))
+    THEN 1 ELSE 0 END) = 1
+)
+SELECT id, korean FROM matched
+UNION ALL
+SELECT DISTINCT a.TextId, x.korean
+FROM Abilities a
+JOIN Localizations_enUS e ON e.LocId = a.TextId AND e.Formatted = 1
+JOIN Localizations_koKR k ON k.LocId = a.TextId AND k.Formatted = 1
+JOIN exact_sentences x ON x.sentence = e.Loc
+WHERE (k.Loc = '#NoTranslationNeeded' OR k.Loc = e.Loc)
+  AND a.TextId NOT IN (SELECT id FROM matched)
+"""
+RECOVERY_UPDATE = """
+UPDATE Localizations_koKR SET Loc = ?
+WHERE LocId = ? AND Formatted = 1
+  AND (Loc = '#NoTranslationNeeded' OR Loc = (
+      SELECT e.Loc FROM Localizations_enUS e
+      WHERE e.LocId = Localizations_koKR.LocId AND e.Formatted = 1
+  ))
+"""
+ENGLISH_FALLBACK = """
+UPDATE Localizations_koKR
+SET Loc = (
+    SELECT e.Loc FROM Localizations_enUS e
+    WHERE e.LocId = Localizations_koKR.LocId AND e.Formatted = Localizations_koKR.Formatted
+)
+WHERE Loc = '#NoTranslationNeeded'
+  AND EXISTS (
+    SELECT 1 FROM Localizations_enUS e
+    WHERE e.LocId = Localizations_koKR.LocId AND e.Formatted = Localizations_koKR.Formatted
+      AND trim(e.Loc) <> '' AND e.Loc NOT LIKE '#%'
+  )
+"""
+
+
+def recover_translations(conn):
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(Cards)")}
+    query = RECOVERY_SQL
+    if "HiddenAbilityIds" not in columns:
+        query = query.replace("HiddenAbilityIds", "NULL")
+    candidates = conn.execute(query).fetchall() if "AbilityIds" in columns else []
+    before = conn.total_changes
+    conn.executemany(RECOVERY_UPDATE, [(text, loc) for loc, text in candidates])
+    korean = conn.total_changes - before
+    english = conn.execute(ENGLISH_FALLBACK).rowcount
+    return korean, english
+
+
 def patch_no_translation_needed(log_callback):
-    """
-    Localizations_koKR 테이블에서 '#NoTranslationNeeded'로 누락된 텍스트를
-    Localizations_enUS 테이블의 영문 원본으로 덮어씌우는 함수
-    """
-    log_callback("  - '#NoTranslationNeeded' 영문 텍스트 복구 시작...")
-    
-    # 데이터베이스 파일 검색[cite: 2]
-    db_file_pattern = os.path.join(application_path, 'Raw_CardDatabase_*.mtga') 
-    db_files = glob.glob(db_file_pattern) 
-    
-    if not db_files:
-        log_callback("    - 카드 데이터베이스를 찾을 수 없어 건너뜁니다.")
-        return
+    from contextlib import closing
 
-    db_path = db_files[0]
-    conn = None
-    try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
+    for path in glob.glob(os.path.join(application_path, "Raw_CardDatabase_*.mtga")):
+        try:
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                korean, english = recover_translations(db)
+            log_callback(f"  - 누락 문구 복구 완료 (한국어 {korean}건, 영어 대체 {english}건)")
+        except sqlite3.Error as error:
+            log_callback(f"  - 누락 문구 복구 실패: {error}")
 
-        # 1. 덮어씌울 대상의 개수 파악
-        cursor.execute("SELECT COUNT(*) FROM Localizations_koKR WHERE Loc = '#NoTranslationNeeded'")
-        count = cursor.fetchone()[0]
-        
-        if count == 0:
-            log_callback("    - 변경할 '#NoTranslationNeeded' 텍스트가 없습니다.")
-            return
-            
-        log_callback(f"    - 총 {count}개의 누락된 텍스트를 영문으로 복구합니다.")
-
-        # 2. 업데이트 실행 (서브쿼리를 사용하여 enUS 테이블에서 동일한 LocId와 Formatted를 가진 Loc를 가져옴)
-        # EXISTS를 사용하여 enUS에 해당 레코드가 존재하는 경우에만 덮어쓰도록 안전장치 적용
-        update_query = """
-            UPDATE Localizations_koKR
-            SET Loc = (
-                SELECT Loc 
-                FROM Localizations_enUS 
-                WHERE Localizations_enUS.LocId = Localizations_koKR.LocId 
-                  AND Localizations_enUS.Formatted = Localizations_koKR.Formatted
-            )
-            WHERE Loc = '#NoTranslationNeeded'
-              AND EXISTS (
-                  SELECT 1 
-                  FROM Localizations_enUS 
-                  WHERE Localizations_enUS.LocId = Localizations_koKR.LocId 
-                    AND Localizations_enUS.Formatted = Localizations_koKR.Formatted
-              )
-        """
-        cursor.execute(update_query)
-        updated_count = cursor.rowcount
-        conn.commit()
-        
-        log_callback(f"  - 총 {updated_count}개 항목 복구 완료.")
-
-    except sqlite3.Error as e:
-        log_callback(f"    - 영문 복구 중 데이터베이스 오류 발생: {e}")
-    finally:
-        if conn: conn.close()
 
 def patch_sneak_keyword(log_callback):
     log_callback("  - '기습' -> '잠행' 키워드 패치 시작...")
@@ -1037,6 +1096,15 @@ class PatcherWindow(QWidget):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     
+    if sys.argv[1:] == ["--self-test"]:
+        from smoke_patch import verify
+        try:
+            verify(sys.modules[__name__])
+        except Exception:
+            traceback.print_exc()
+            sys.exit(1)
+        sys.exit(0)
+
     # Run the update check before starting the main window
     check_for_updates()
 
