@@ -9,14 +9,16 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.deabbo.mtgakrpatcher"
+        applicationId = "com.deabbo.mtgakrpatcher.v2"
         minSdk = 26
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 8
+        versionName = "2.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    sourceSets.getByName("main").assets.directories.add("../../app/fonts")
 
     buildFeatures {
         aidl = true
@@ -25,27 +27,16 @@ android {
 
     lint {
         disable.add("Instantiatable")
-        abortOnError = false
+        abortOnError = true
     }
 
-
-    signingConfigs {
-        create("release") {
-            val keystoreFile = file("release.keystore")
-            if (keystoreFile.exists()) {
-                storeFile = keystoreFile
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
-            } else {
-                initWith(getByName("debug"))
-            }
-        }
-    }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
-            signingConfig = signingConfigs.getByName("release")
             optimization {
                 enable = false
             }
@@ -70,6 +61,6 @@ dependencies {
     implementation("dev.rikka.shizuku:api:$shizukuVersion")
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
-    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
     implementation("com.github.MuntashirAkon:sun-security-android:1.1")
 }

@@ -211,3 +211,13 @@ mtga_KR_patcher.spec
 # Local Android signing material
 *.keystore
 *.jks
+*.p12
+*.pfx
+*.dpapi
+*.key
+*.der
+
+# Local reports and generated work plans
+/SECURITY-REVIEW.md
+.artifacts/
+*.artifact.md

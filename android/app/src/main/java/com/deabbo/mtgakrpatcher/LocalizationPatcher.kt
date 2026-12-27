@@ -15,52 +15,25 @@ import java.text.Normalizer
  *   4) patchVanishingKeyword     <- '소실' -> '사라짐' (순서 변경됨)
  *   5) patchNoTranslationNeeded  <- '#NoTranslationNeeded' 한국어 우선 복구 (순서 변경됨)
  *
- * [예외처리 보강]
- * 각 함수는 이제 withDatabase() 헬퍼로 감싸서, 게임 업데이트로 테이블/컬럼이
- * 바뀌어 SQLiteException이 나더라도 그 함수만 실패 처리되고 파이프라인의
- * 나머지 단계는 계속 진행됩니다. (이전에는 예외가 MainActivity까지 튀어
- * 올라가서 이후 단계가 전부 취소됐습니다.)
+ * 임시 DB에서만 작업한다. 오류가 나면 해당 파일의 교체를 중단한다.
  */
 object LocalizationPatcher {
-
-    /**
-     * DB 열기 -> 트랜잭션 시작 -> block 실행 -> 커밋/롤백 -> 닫기 까지
-     * 공통으로 처리하는 헬퍼. block 안에서 발생한 예외는 여기서 잡아
-     * 로그로만 남기고, 트랜잭션은 안전하게 롤백됩니다.
-     *
-     * @return 성공하면 true, 예외로 중단됐으면 false
-     */
-    private fun withDatabase(
-        dbFile: File,
-        log: (String) -> Unit,
-        label: String,
-        block: (SQLiteDatabase) -> Unit
-    ): Boolean {
-        var db: SQLiteDatabase? = null
-        return try {
-            db = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READWRITE)
-            db.beginTransaction()
-            block(db)
-            db.setTransactionSuccessful()
-            true
-        } catch (e: SQLiteException) {
-            log("    - [$label] 데이터베이스 오류: ${e.message}")
-            log("    - 게임이 업데이트되어 파일 구조가 바뀌었을 수 있습니다. 패치 도구 업데이트가 필요할 수 있습니다.")
-            false
+    private fun withDatabase(dbFile: File, log: (String) -> Unit, label: String, block: (SQLiteDatabase) -> Unit) {
+        try {
+            SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                // Only the main DB is transferred. Never leave changes in a detached WAL.
+                db.rawQuery("PRAGMA journal_mode=DELETE", null).use {
+                    check(it.moveToFirst() && it.getString(0).equals("delete", ignoreCase = true))
+                }
+                db.beginTransaction()
+                try {
+                    block(db)
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+            }
         } catch (e: Exception) {
-            log("    - [$label] 예상치 못한 오류: ${e.message}")
-            false
-        } finally {
-            try {
-                if (db?.isOpen == true && db.inTransaction()) db.endTransaction()
-            } catch (e: Exception) {
-                log("    - [$label] 트랜잭션 정리 중 오류: ${e.message}")
-            }
-            try {
-                if (db?.isOpen == true) db.close()
-            } catch (e: Exception) {
-                log("    - [$label] 파일 닫기 중 오류: ${e.message}")
-            }
+            log("[$label] 처리 실패. 이 파일의 교체를 중단합니다.")
+            throw e
         }
     }
 
@@ -73,21 +46,20 @@ object LocalizationPatcher {
         val items = try {
             JSONArray(clientJson)
         } catch (e: Exception) {
-            log("UI 번역 데이터 형식이 올바르지 않습니다: ${e.message}")
-            return
+            throw IllegalArgumentException("UI 번역 데이터 형식 오류", e)
         }
 
         var updated = 0
-        val success = withDatabase(dbFile, log, "UI 번역") { db ->
+        withDatabase(dbFile, log, "UI 번역") { db ->
             for (i in 0 until items.length()) {
                 val item = items.getJSONObject(i)
-                val key = item.optString("Key", null) ?: continue
-                val koKR = item.optString("KoKR", null) ?: continue
+                val key = item.getString("Key")
+                val koKR = item.getString("KoKR")
                 db.execSQL("UPDATE Loc SET koKR = ? WHERE key = ?", arrayOf(koKR, key))
                 updated++
             }
         }
-        if (success) log("UI 번역 업데이트 완료. (${updated}건)")
+        log("UI 번역 업데이트 완료. (${updated}건)")
     }
 
     // --- Raw_CardDatabase_*.mtga : 카드 텍스트 오역 패치 ---
@@ -114,7 +86,7 @@ object LocalizationPatcher {
             toFix.forEach { (text, locId, formatted) ->
                 db.execSQL(
                     "UPDATE Localizations_koKR SET Loc = ? WHERE LocId = ? AND Formatted = ?",
-                    arrayOf(text, locId, formatted)
+                    arrayOf<Any>(text, locId, formatted)
                 )
             }
             log("  - 이스케이프/정규화 정리: ${toFix.size}건")
@@ -127,13 +99,13 @@ object LocalizationPatcher {
                     JSONArray(cardJson)
                 } catch (e: Exception) {
                     log("  - 카드 오역 데이터 형식이 올바르지 않습니다: ${e.message}")
-                    JSONArray()
+                    throw IllegalArgumentException("카드 교정 데이터 형식 오류", e)
                 }
                 var patched = 0
                 for (i in 0 until cards.length()) {
                     val card = cards.getJSONObject(i)
-                    val locId = card.optString("LocId", null) ?: continue
-                    val v0 = card.optString("Formatted_0", null) ?: continue
+                    val locId = card.getString("LocId")
+                    val v0 = card.getString("Formatted_0")
                     val v1 = card.optString("Formatted_1", "").ifEmpty { v0 }
                     val v2 = formattingFor2(v0)
 
@@ -152,7 +124,7 @@ object LocalizationPatcher {
                             if (!newValue.isNullOrEmpty()) {
                                 db.execSQL(
                                     "UPDATE Localizations_koKR SET Loc = ? WHERE LocId = ? AND Formatted = ?",
-                                    arrayOf(newValue, locId, formattedValue)
+                                    arrayOf<Any>(newValue, locId, formattedValue)
                                 )
                                 patched++
                             }
@@ -442,7 +414,7 @@ WHERE Loc = '#NoTranslationNeeded'
             updates.forEach { (text, locId, formatted) ->
                 db.execSQL(
                     "UPDATE Localizations_koKR SET Loc = ? WHERE LocId = ? AND Formatted = ?",
-                    arrayOf(text, locId, formatted)
+                    arrayOf<Any>(text, locId, formatted)
                 )
             }
             log("  - 총 ${updates.size}개 항목에서 '$targetNfc'을(를) '$replaceNfc'(으)로 변경했습니다.")

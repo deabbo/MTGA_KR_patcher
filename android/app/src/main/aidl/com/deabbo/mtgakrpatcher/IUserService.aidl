@@ -15,13 +15,15 @@ interface IUserService {
     /** remotePath 파일을 읽기 위한 파일 디스크립터. 없는 파일이면 예외가 던져집니다. */
     ParcelFileDescriptor openForRead(String remotePath) = 2;
 
-    /** remotePath 파일에 쓰기 위한 파일 디스크립터(기존 내용은 덮어씁니다). */
+    /** 같은 폴더에 생성한 임시 파일에만 씁니다. */
     ParcelFileDescriptor openForWrite(String remotePath) = 3;
 
     /**
-     * remotePath 파일을 삭제합니다. PC 버전과 동일하게 "패치 제거"는 백업을
-     * 복원하는 게 아니라 파일을 지워서, 게임이 다음 실행 시 새로 받게 만듭니다.
-     * 삭제에 성공하면 true, 파일이 이미 없었거나 실패하면 false.
+     * 게임이 실행 중이면 파일 교체를 중단합니다.
      */
-    boolean deleteIfExists(String remotePath) = 4;
+    boolean arenaRunning() = 9;
+    void commitWrite(String remotePath, String before, String after) = 5;
+    void abortWrite(String remotePath) = 6;
+    String[] locateFontPaths() = 7;
+    String remoteHash(String path) = 8;
 }

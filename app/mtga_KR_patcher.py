@@ -8,133 +8,152 @@ import requests
 import re
 import traceback
 import json
-import subprocess 
+import subprocess
+import hashlib
+import tempfile
+import webbrowser
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, 
-    QCheckBox, QPushButton, QTextEdit, QMessageBox
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QComboBox, QFileDialog,
+    QCheckBox, QPushButton, QPlainTextEdit, QMessageBox
 )
-from PySide6.QtCore import QObject, Signal, QThread, QTimer
-from PySide6.QtGui import QTextCursor
+from PySide6.QtCore import Signal, QThread, QTimer, Qt, QSettings, QLockFile, QStandardPaths
+from PySide6.QtGui import QFont, QFontDatabase, QPainter, QPen, QColor
+
+if __package__:
+    from . import arena_launcher as launcher, arena_fonts
+else:
+    import arena_launcher as launcher
+    import arena_fonts
 
 # --- Auto-Update Logic ---
-__version__ = "1.8.3"
-# NOTE: 이 URL들은 GitHub 저장소의 메인 브랜치에 있는 원본 파일을 가리킵니다.
-VERSION_CHECK_URL = "https://raw.githubusercontent.com/deabbo/MTGA_KR_patcher/main/version.json"
-SCRIPT_UPDATE_URL = "https://raw.githubusercontent.com/deabbo/MTGA_KR_patcher/main/app/mtga_KR_patcher.py"
+__version__ = "1.9.5"
+VERSION_CHECK_URL = "https://api.github.com/repos/deabbo/MTGA_KR_patcher/releases/latest"
+RELEASE_ROOT = "https://github.com/deabbo/MTGA_KR_patcher/releases"
+DOWNLOAD_HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 
-# OS별 업데이트 파일 URL 분기
-if platform.system() == "Windows":
-    EXE_UPDATE_URL = "https://github.com/deabbo/MTGA_KR_patcher/releases/latest/download/mtga_KR_patcher.exe"
-elif platform.system() == "Darwin":
-    # [중요] 맥용 빌드 파일(.app을 압축한 .zip 등)의 직링크 URL로 변경해야 합니다.
-    # 예시: mtga_KR_patcher_mac.zip
-    EXE_UPDATE_URL = "https://github.com/deabbo/MTGA_KR_patcher/releases/latest/download/mtga_KR_patcher_mac.zip"
 
+def release_asset(release, name):
+    tag = release["tag_name"]
+    if not re.fullmatch(r"v[0-9]+(?:\.[0-9]+){2}", tag) or release.get("draft") or release.get("prerelease"):
+        raise ValueError("Invalid release")
+    asset, = [item for item in release["assets"] if item["name"] == name]
+    if not 0 < asset["size"] <= 512 * 1024 * 1024 or not re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or ""):
+        raise ValueError("Missing asset digest or invalid size")
+    return f"{RELEASE_ROOT}/download/{tag}/{name}", asset["size"], asset["digest"][7:]
+
+
+def verified_download(release, name, target):
+    url, size, expected = release_asset(release, name)
+    for _ in range(5):
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.netloc not in DOWNLOAD_HOSTS:
+            raise ValueError("Unexpected download host")
+        with requests.get(url, timeout=(8, 45), stream=True, allow_redirects=False) as response:
+            if response.is_redirect:
+                url = urljoin(url, response.headers["Location"])
+                continue
+            if response.status_code != 200:
+                raise ValueError("Release download failed")
+            digest = hashlib.sha256()
+            with target.open("xb") as out:
+                for chunk in response.iter_content(65536):
+                    if out.tell() + len(chunk) > size:
+                        raise ValueError("Release too large")
+                    digest.update(chunk)
+                    out.write(chunk)
+            if target.stat().st_size != size or digest.hexdigest() != expected:
+                raise ValueError("Release digest mismatch")
+            return expected
+    raise ValueError("Redirect limit exceeded")
 
 
 def check_for_updates():
-    try:
-        print("Checking for updates...")
-        response = requests.get(VERSION_CHECK_URL, timeout=5)
-        response.raise_for_status()
-        latest_version = response.json()["version"]
+    with requests.get(VERSION_CHECK_URL, timeout=(5, 10), allow_redirects=False) as response:
+        if response.status_code != 200:
+            raise RuntimeError(f"GitHub에서 버전 정보를 가져올 수 없습니다. (HTTP {response.status_code})")
+        release = response.json()
+    if (not isinstance(release, dict) or release.get("draft") or release.get("prerelease")
+            or not isinstance(release.get("tag_name"), str)
+            or not re.fullmatch(r"v[0-9]{1,9}(?:\.[0-9]{1,9}){2}", release["tag_name"])):
+        raise ValueError("Invalid release")
+    return release
 
-        if tuple(map(int, latest_version.split("."))) > tuple(map(int, __version__.split("."))):
-            msg_box = QMessageBox()
-            msg_box.setIcon(QMessageBox.Information)
-            msg_box.setWindowTitle("새 버전 알림")
-            msg_box.setText(f"새로운 버전 ({latest_version})이 있습니다. 업데이트하시겠습니까?\n(현재 버전: {__version__})")
-            msg_box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-            msg_box.setDefaultButton(QMessageBox.Yes)
-            
-            ret = msg_box.exec()
 
-            if ret == QMessageBox.Yes:
-                is_frozen = getattr(sys, 'frozen', False)
-                
-                if is_frozen:
-                    exe_path = os.path.abspath(sys.executable)
-                    exe_dir = os.path.dirname(exe_path)
-                    
-                    if platform.system() == "Windows":
-                        # === 윈도우 전용 업데이트 로직 ===[cite: 1]
-                        new_exe_path = os.path.join(exe_dir, "mtga_KR_patcher_new.exe")
-                        
-                        print(f"Downloading executable update from {EXE_UPDATE_URL}...")
-                        exe_response = requests.get(EXE_UPDATE_URL, timeout=30)
-                        exe_response.raise_for_status()
-                        
-                        with open(new_exe_path, 'wb') as f:
-                            f.write(exe_response.content)
-                        
-                        bat_path = os.path.join(exe_dir, "update.bat")
-                        bat_content = f"""@echo off
-timeout /t 2 /nobreak > nul
-if exist "{exe_path}" del /f /q "{exe_path}"
-if exist "{new_exe_path}" move /y "{new_exe_path}" "{exe_path}"
-start "" "{exe_path}"
-del "%~f0"
+def install_update(release):
+    exe = Path(sys.executable).absolute()
+    if platform.system() == "Windows":
+        stage = Path(tempfile.mkdtemp(prefix=".mtga-update-", dir=exe.parent))
+        target = stage / "patcher.exe"
+        digest = verified_download(release, "mtga_KR_patcher.exe", target)
+        # Pass paths as data. ReplaceFile keeps a fallback and never pre-deletes the running app.
+        script = """
+$ErrorActionPreference = 'Stop'
+Wait-Process -Id $env:MTGA_PID -Timeout 30 -ErrorAction SilentlyContinue
+if ((Get-FileHash -LiteralPath $env:MTGA_NEW).Hash -ne $env:MTGA_HASH) { exit 1 }
+[IO.File]::Replace($env:MTGA_NEW, $env:MTGA_EXE, $env:MTGA_BACKUP)
+Start-Process -FilePath $env:MTGA_EXE
 """
-                        with open(bat_path, "w", encoding="cp949") as f: #[cite: 1]
-                            f.write(bat_content)
-                        
-                        QMessageBox.information(None, "업데이트 준비 완료", "프로그램이 종료된 후 최신 버전으로 자동 교체 및 재실행됩니다.")
-                        
-                        CREATE_NO_WINDOW = 0x08000000 #[cite: 1]
-                        subprocess.Popen([bat_path], shell=True, creationflags=CREATE_NO_WINDOW) #[cite: 1]
-                        sys.exit(0)
-                        
-                    elif platform.system() == "Darwin":
-                        import tempfile
-                        from pathlib import Path
-
-                        current = Path(exe_path).parents[2]
-                        if current.suffix != ".app":
-                            raise ValueError("Expected a macOS app bundle")
-                        stage = Path(tempfile.mkdtemp(prefix=".mtga-update-", dir=current.parent))
-                        archive = stage / "update.zip"
-                        response = requests.get(EXE_UPDATE_URL, timeout=120)
-                        response.raise_for_status()
-                        archive.write_bytes(response.content)
-                        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(stage)], check=True)
-                        replacement = stage / "mtga_KR_patcher.app"
-                        if not os.access(replacement / "Contents/MacOS/mtga_KR_patcher", os.X_OK):
-                            raise ValueError("Incomplete macOS update")
-                        archive.unlink()
-                        QMessageBox.information(None, "업데이트 준비 완료", "종료 후 새 버전을 시작합니다.")
-                        # Use positional arguments for paths and keep the previous app for rollback.
-                        swap = """sleep 2
-mv "$1" "$3" || exit 1
-if ! mv "$2" "$1"; then
-    mv "$3" "$1"
-    exit 1
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        subprocess.Popen([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                         env=dict(os.environ, MTGA_EXE=str(exe), MTGA_NEW=str(target),
+                                  MTGA_BACKUP=str(stage / "previous.exe"), MTGA_HASH=digest,
+                                  MTGA_PID=str(os.getpid()), PYINSTALLER_RESET_ENVIRONMENT="1"),
+                         creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        current = exe.parents[2]
+        if current.suffix != ".app":
+            raise ValueError("Expected a macOS app bundle")
+        stage = Path(tempfile.mkdtemp(prefix=".mtga-update-", dir=current.parent))
+        archive = stage / "update.zip"
+        verified_download(release, "mtga_KR_patcher_mac.zip", archive)
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(stage)], check=True)
+        replacement = stage / "mtga_KR_patcher.app"
+        if replacement.is_symlink() or not os.access(replacement / "Contents/MacOS/mtga_KR_patcher", os.X_OK):
+            raise ValueError("Incomplete macOS update")
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", str(replacement)], check=True)
+        archive.unlink()
+        swap = """sleep 2
+/bin/mv "$1" "$3" || exit 1
+if ! /bin/mv "$2" "$1"; then
+/bin/mv "$3" "$1"
+exit 1
 fi
 /usr/bin/open "$1"
 """
-                        subprocess.Popen(["/bin/sh", "-c", swap, "update", str(current),
-                                          str(replacement), str(stage / "previous.app")],
-                                         start_new_session=True)
-                        sys.exit(0)
+        subprocess.Popen(["/bin/sh", "-c", swap, "update", str(current), str(replacement),
+                          str(stage / "previous.app")], start_new_session=True)
 
-                else:
-                    # 소스코드(.py) 상태일 때의 업데이트[cite: 1]
-                    print(f"Downloading update from {SCRIPT_UPDATE_URL}...")
-                    script_response = requests.get(SCRIPT_UPDATE_URL, timeout=15)
-                    script_response.raise_for_status()
-                    new_script_content = script_response.content.decode('utf-8')
 
-                    current_script_path = os.path.abspath(__file__)
-                    with open(current_script_path, 'w', encoding='utf-8') as f:
-                        f.write(new_script_content)
+class UpdateWorker(QThread):
+    """Network and verification run here. Only the UI thread opens dialogs."""
 
-                    QMessageBox.information(None, "업데이트 완료", "업데이트가 완료되었습니다. 프로그램을 다시 시작해주세요.")
-                    sys.exit(0)
-                    
-    except requests.exceptions.RequestException as e:
-        print(f"업데이트 확인 중 오류 발생 (네트워크 문제): {e}")
-    except Exception as e:
-        print(f"업데이트 처리 중 예기치 않은 오류 발생: {e}")
+    def __init__(self, parent, release=None):
+        super().__init__(parent)
+        self.release = release
+        self.installing = release is not None
+        self.failure = None
+
+    def run(self):
+        try:
+            if self.installing:
+                install_update(self.release)
+            else:
+                self.release = check_for_updates()
+        except requests.exceptions.Timeout:
+            self.failure = "GitHub 응답 시간이 초과됐습니다. 잠시 후 다시 시도하세요."
+        except requests.exceptions.JSONDecodeError:
+            self.failure = "GitHub 버전 정보를 읽을 수 없습니다."
+        except requests.exceptions.RequestException:
+            self.failure = "GitHub에 연결할 수 없습니다. 인터넷 연결을 확인하세요."
+        except RuntimeError as exc:
+            self.failure = str(exc) if not self.installing else "업데이트를 준비할 수 없습니다."
+        except Exception:
+            self.failure = ("업데이트 파일을 검증하거나 준비할 수 없습니다." if self.installing
+                            else "GitHub의 최신 공개 버전 정보를 확인할 수 없습니다.")
+
 # --- End Auto-Update Logic ---
 
 
@@ -259,6 +278,7 @@ def get_target_card_data(log_callback):
 
     except sqlite3.Error as e:
         log_callback(f"데이터베이스 오류 발생: {e}")
+        raise
     finally:
         if conn: conn.close()
     return card_data_list
@@ -347,17 +367,36 @@ def run_english_name_patch(log_callback):
 
     except sqlite3.Error as e:
         log_callback(f"  - 카드 이름 영어로 변경 중 데이터베이스 오류 발생: {e}")
+        raise
     finally:
         if conn: conn.close()
 
    
 def fetch_json_from_url(url, log_callback):
-    try: response = requests.get(url, timeout=30); response.raise_for_status(); return response.json()
-    except requests.exceptions.RequestException as e: log_callback(f"웹에서 데이터를 가져오는 중 오류 발생: {e}"); return None
+    try:
+        with requests.get(url, timeout=(8, 30), allow_redirects=False, stream=True) as response:
+            if response.status_code != 200:
+                raise ValueError("Unexpected response")
+            raw = bytearray()
+            for chunk in response.iter_content(65536):
+                if len(raw) + len(chunk) > 4 * 1024 * 1024:
+                    raise ValueError("Corrections too large")
+                raw.extend(chunk)
+            rows = json.loads(raw)
+            fields = ("Key", "KoKR") if url.endswith("client.json") else ("LocId", "Formatted_0")
+            if not isinstance(rows, list) or not rows or not all(
+                isinstance(row, dict) and all(row.get(key) is not None for key in fields) for row in rows
+            ):
+                raise ValueError("Invalid corrections")
+            return rows
+    except (requests.exceptions.RequestException, ValueError):
+        log_callback("교정 데이터를 받거나 검증하지 못했습니다.")
+        return None
+
 
 def formatting_for_2(text): return unicodedata.normalize('NFD', text)
 
-def patch_card_text(log_callback, data_URL):
+def patch_card_text(log_callback, data_URL, edits=None):
     """사용자 정의 JSON 파일을 읽어 DB에 패치를 적용합니다."""
     log_callback(f"=== 카드 텍스트 변경시작 ===")
 
@@ -367,7 +406,9 @@ def patch_card_text(log_callback, data_URL):
         log_callback(f"카드 텍스트 변경실패")
     else:
         log_callback("카드 번역 데이터 불러오는중...")
-        card_values_to_update = fetch_json_from_url(data_URL, log_callback)
+        card_values_to_update = edits if edits is not None else fetch_json_from_url(data_URL, log_callback)
+        if not card_values_to_update:
+            raise ValueError("카드 교정 다운로드 실패")
 
         for card_file in card_files:
             # log_callback(f"카드 데이터베이스 처리 중: {card_file}")
@@ -412,12 +453,13 @@ def patch_card_text(log_callback, data_URL):
 
             except sqlite3.Error as e:
                 log_callback(f"    - 에러 발생: {e}")
+                raise
             finally:
                 if card_conn: card_conn.close()
         
 
 
-def run_localization_patch(log_callback):
+def run_localization_patch(log_callback, snapshot=None):
     """메인 한글패치 로직"""
     log_callback("=== 한글 오역 패치 시작 ===")
     
@@ -430,7 +472,7 @@ def run_localization_patch(log_callback):
     else:
         log_callback("UI 번역 데이터 불러오는중...")
         client_json_url = "https://raw.githubusercontent.com/deabbo/MTGAPI_Ko/main/corrections/client.json"
-        client_values_to_update = fetch_json_from_url(client_json_url, log_callback)
+        client_values_to_update = snapshot["client"] if snapshot else fetch_json_from_url(client_json_url, log_callback)
         
         if client_values_to_update:
             for client_file in client_files:
@@ -443,14 +485,18 @@ def run_localization_patch(log_callback):
                     client_conn.commit()
                 except sqlite3.Error as e:
                     log_callback(f"    - 에러 발생: {e}")
+                    raise
                 finally:
                     if 'client_conn' in locals() and client_conn: client_conn.close()
             log_callback("UI 번역 업데이트 완료.")
         else:
-            log_callback("UI 번역 데이터를 가져오지 못했습니다.")
+            raise ValueError("UI 교정 다운로드 실패")
 
     # 2. 카드 오역 수정
-    patch_card_text(log_callback, "https://raw.githubusercontent.com/deabbo/MTGAPI_Ko/main/corrections/cards.json")
+    if not glob.glob(os.path.join(application_path, "Raw_CardDatabase_*.mtga")):
+        return
+    patch_card_text(log_callback, "https://raw.githubusercontent.com/deabbo/MTGAPI_Ko/main/corrections/cards.json",
+                    snapshot["cards"] if snapshot else None)
 
     patch_sneak_keyword(log_callback)
     patch_vanishing_keyword(log_callback)
@@ -574,6 +620,7 @@ def patch_vanishing_keyword(log_callback):
 
     except sqlite3.Error as e:
         log_callback(f"    - '소실' 패치 중 데이터베이스 오류 발생: {e}")
+        raise
     finally:
         if conn: conn.close()
 
@@ -697,6 +744,7 @@ def patch_no_translation_needed(log_callback):
             log_callback(f"  - 누락 문구 복구 완료 (한국어 {korean}건, 영어 대체 {english}건)")
         except sqlite3.Error as error:
             log_callback(f"  - 누락 문구 복구 실패: {error}")
+            raise
 
 
 def patch_sneak_keyword(log_callback):
@@ -827,275 +875,648 @@ def patch_sneak_keyword(log_callback):
 
     except sqlite3.Error as e:
         log_callback(f"    - '기습(Sneak)' 패치 중 데이터베이스 오류 발생: {e}")
+        raise
     finally:
         if conn: conn.close()
 
-def run_patch_removal(log_callback, script_base_path):
-    log_callback("=== 패치 제거 시작 ===")
-    
-    # 1. Remove patched image asset bundles
-    patch_log_path = os.path.join(script_base_path, 'patch_log.json')
-    if os.path.exists(patch_log_path):
-        log_callback("  - patch_log.json을 기반으로 이미지 에셋 번들 제거 중...")
-        try:
-            with open(patch_log_path, 'r', encoding='utf-8') as f:
-                patch_log = json.load(f)
-            
-            patched_items = patch_log.get('patched_images', {})
-            if patched_items:
-                asset_bundle_path = os.path.join(application_path, "..", "AssetBundle")
-                removed_count = 0
-                for key, value in patched_items.items():
-                    found_files = []
-                    if key.startswith("sleeve_"):
-                        if isinstance(value, dict) and value.get('bucket_id'):
-                            asset_pattern = os.path.join(asset_bundle_path, f"*{value.get('bucket_id')}*")
-                            found_files = glob.glob(asset_pattern)
-                    else: # Old format for cards
-                        art_id = key
-                        asset_pattern = os.path.join(asset_bundle_path, f"{str(art_id).zfill(6)}_CardArt_*")
-                        found_files = glob.glob(asset_pattern)
+def correction_snapshot(log):
+    log("최신 교정 데이터와 설치 파일을 비교합니다.")
+    base = "https://raw.githubusercontent.com/deabbo/MTGAPI_Ko/main/corrections/"
+    snapshot = {key: fetch_json_from_url(base + key + ".json", log) for key in ("cards", "client")}
+    if not all(snapshot.values()):
+        raise ValueError("최신 교정 데이터를 확인할 수 없습니다. 기존 파일을 유지합니다.")
+    revisions = {key: hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                 for key, rows in snapshot.items()}
+    return snapshot, revisions
 
-                    for file_path in found_files:
-                        try:
-                            os.remove(file_path)
-                            log_callback(f"    - 삭제됨: {os.path.basename(file_path)}")
-                            removed_count += 1
-                        except OSError as e:
-                            log_callback(f"    - 오류: {os.path.basename(file_path)} 삭제 실패: {e}")
-                log_callback(f"  - 총 {removed_count}개의 이미지 에셋 번들 파일을 삭제했습니다.")
+
+def already_translated(paths, log, snapshot=None):
+    """Recognize a prior installation without claiming its files as our backups."""
+    from contextlib import closing
+    base = "https://raw.githubusercontent.com/deabbo/MTGAPI_Ko/main/corrections/"
+    for key in ("client", "cards"):
+        path = paths[key]
+        edits = snapshot[key] if snapshot else fetch_json_from_url(base + key + ".json", log)
+        if not edits:
+            raise ValueError("교정본을 확인할 수 없습니다. 네트워크를 확인하세요.")
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if key == "client":
+                for row in edits:
+                    value = db.execute("SELECT koKR FROM Loc WHERE key=?", (row["Key"],)).fetchone()
+                    if not value or value[0] != row["KoKR"]:
+                        return False
             else:
-                log_callback("  - 제거할 이미지 에셋 번들 로그가 없습니다.")
-
-            # Remove the log file itself
-            try:
-                os.remove(patch_log_path)
-                log_callback("  - patch_log.json 파일을 삭제했습니다.")
-            except OSError as e:
-                log_callback(f"  - 오류: patch_log.json 삭제 실패: {e}")
-
-        except (json.JSONDecodeError, IOError) as e:
-            log_callback(f"  - 오류: patch_log.json 읽기 실패: {e}")
-    else:
-        log_callback("  - patch_log.json을 찾을 수 없어 이미지 에셋 번들 제거를 건너뜁니다.")
-
-    # 2. Remove database files
-    log_callback("  - 데이터베이스 파일 제거 중...")
-    files_to_remove = []
-    
-    # Database files in 'Raw'
-    db_pattern = os.path.join(application_path, 'Raw_CardDatabase_*.mtga')
-    client_pattern = os.path.join(application_path, 'Raw_ClientLocalization_*.mtga')
-    files_to_remove.extend(glob.glob(db_pattern))
-    files_to_remove.extend(glob.glob(client_pattern))
-
-    if files_to_remove:
-        removed_file_count = 0
-        for file_path in files_to_remove:
-            try:
-                os.remove(file_path)
-                log_callback(f"    - 삭제됨: {os.path.basename(file_path)}")
-                removed_file_count += 1
-            except OSError as e:
-                log_callback(f"    - 오류: {os.path.basename(file_path)} 삭제 실패: {e}")
-        log_callback(f"  - 총 {removed_file_count}개의 데이터베이스 파일을 삭제했습니다.")
-    else:
-        log_callback("  - 제거할 데이터베이스 파일을 찾지 못했습니다.")
-    
-    log_callback("패치 제거가 완료되었습니다. 게임을 재시작하여 파일을 복구하세요.")
+                for row in edits:
+                    values = db.execute(
+                        "SELECT Formatted, Loc FROM Localizations_koKR WHERE LocId=? AND Formatted IN (0,1)",
+                        (row["LocId"],)).fetchall()
+                    if not values or any(text != ((row.get("Formatted_1") if fmt else None) or row["Formatted_0"])
+                                         for fmt, text in values):
+                        return False
+                if db.execute("""SELECT 1 FROM Localizations_koKR k JOIN Localizations_enUS e
+                    ON k.LocId=e.LocId AND k.Formatted=e.Formatted
+                    WHERE k.Loc='#NoTranslationNeeded' AND trim(e.Loc)<>'' AND e.Loc NOT LIKE '#%' LIMIT 1""").fetchone():
+                    return False
+    return True
 
 
-class PatchWorker(QObject):
-    log = Signal(str, bool)
-    finished = Signal()
+def patch_databases(folder, korean, english, log, snapshot=None):
+    global application_path
+    old = application_path
+    application_path = str(folder)
+    try:
+        if korean:
+            run_localization_patch(log, snapshot)
+        if english:
+            run_english_name_patch(log)
+    finally:
+        application_path = old
 
-    def __init__(self, patch_options):
-        super().__init__()
-        self.patch_options = patch_options
+
+class PatchWorker(QThread):
+    message = Signal(str)
+
+    def __init__(self, install, options, parent):
+        super().__init__(parent)
+        self.install = install
+        self.options = options
+        self.failure = None
+        self.changed = None
 
     def run(self):
-        def log_callback(message, update_last_line=False):
-            self.log.emit(message, update_last_line)
-        
         try:
-            if getattr(sys, 'frozen', False):
-                script_base_path = os.path.dirname(sys.executable)
-            else:
-                script_base_path = os.path.dirname(os.path.abspath(__file__))
+            options = self.options.copy()
+            snapshot = None
+            if options.get("translate") and not (options.get("restore") or options.get("restore_fonts")):
+                snapshot, options["correction_revisions"] = correction_snapshot(self.message.emit)
+            self.changed = launcher.update(
+                self.install, options, lambda *args: patch_databases(*args, snapshot=snapshot), self.message.emit,
+                preflight=lambda paths, log: already_translated(paths, log, snapshot))
+        except Exception as error:
+            self.failure = str(error) or type(error).__name__
 
-            if not find_and_set_mtga_path(log_callback):
-                log_callback("*** 필수 파일 경로를 찾지 못해 패치를 중단합니다. ***")
-                self.finished.emit()
-                return
 
-            if self.patch_options['remove_patch']:
-                run_patch_removal(log_callback, script_base_path)
-                log_callback("*** 패치 제거가 완료되었습니다. ***")
-                self.finished.emit()
-                return
+STYLE = """
+QWidget { background:#151e26; color:#f4f2eb; font-size:14px; }
+QLabel#title { font-size:26px; font-weight:700; }
+QLabel#section { color:#e5be86; font-weight:600; }
+QLabel#muted, QLabel#version { color:#a6b5bf; font-size:13px; }
+QLabel#preview { background:#202d38; padding:14px; border-radius:5px; font-size:19px; }
+QFrame#rule { background:#34434e; max-height:1px; }
+QPushButton, QComboBox { border:1px solid #465560; border-radius:5px; padding:8px 14px; background:#202d38; }
+QComboBox { padding-right:24px; }
+QPushButton:hover, QComboBox:hover { background:#30404b; border-color:#809098; }
+QPushButton:pressed { background:#111b21; }
+QPushButton#primary { background:#e8bf85; color:#182129; font-weight:700; border:0; padding:13px 24px; }
+QPushButton#primary:hover { background:#f6d29e; }
+QPushButton#link { background:transparent; color:#bccbd4; padding:5px 0px; border:0; }
+QPushButton#link:hover { color:white; text-decoration:underline; }
+QPushButton:disabled, QPushButton#primary:disabled, QComboBox:disabled { color:#8796a2; background:#23303a; }
+QCheckBox { spacing:10px; padding:5px 0; }
+QCheckBox::indicator { width:18px; height:18px; border:0; }
+QCheckBox:disabled { color:#8796a2; }
+QAbstractItemView { padding:5px; selection-background-color:#425261; }
+QPlainTextEdit { background:#101820; border:0; padding:6px; color:#c9d5dc; }
+"""
 
-            if self.patch_options['mistranslation']:
-                run_localization_patch(log_callback)
-            
-            # if self.patch_options['images']:
-            #     run_image_change(log_callback, self.patch_options['name_option'], script_base_path)
 
-            if self.patch_options['english_names_only']:
-                run_english_name_patch(log_callback)
-            
-            log_callback("*** 모든 작업이 완료되었습니다. ***")
+class Option(QCheckBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = QColor("#e8bf85" if self.isChecked() else "#8193a1")
+        if not self.isEnabled():
+            color = QColor("#5e6b75")
+        painter.setPen(QPen(color, 1.3))
+        painter.setBrush(color if self.isChecked() else QColor("#151e26"))
+        painter.translate(1, (self.height() - 16) // 2)
+        painter.drawRoundedRect(0, 0, 16, 16, 3, 3)
+        if self.isChecked():
+            painter.setPen(QPen(QColor("#151e26"), 2))
+            painter.drawLine(3, 8, 7, 12)
+            painter.drawLine(7, 12, 13, 4)
 
-        except Exception as e:
-            log_callback(f"*** 패치 중 오류 발생: {e} ***")
-            log_callback(traceback.format_exc())
-        finally:
-            self.finished.emit()
 
 class PatcherWindow(QWidget):
-    def __init__(self):
+    def __init__(self, interactive=True):
         super().__init__()
-        self.setWindowTitle("MTG 아레나 한글 통합패치")
-        self.resize(700, 550)
-        self._last_log_was_update = False
+        self.interactive = interactive
+        self.initializing = True
+        self.settings = QSettings("deabbo", "ArenaLauncher") if interactive else None
+        self.worker = None
+        self.preview_id = -1
+        self.default_font = self.font()
+        self.repair_needed = False
+        self.game_fonts_available = False
+        self.game_font_backup = False
+        self.applied_font = None
+        self.font_digest = None
+        self.setWindowTitle("MTG Arena · 한국어 패처")
+        self.setStyleSheet(STYLE)
+        self.resize(736, 654)
+        self.setMinimumWidth(580)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(32, 26, 32, 24)
+        outer.setSpacing(15)
 
-        # --- Widgets ---
-        self.mistranslation_check = QCheckBox("한글 오역 패치")
-        self.mistranslation_check.setChecked(True)
+        def row():
+            layout = QHBoxLayout()
+            layout.setSpacing(10)
+            outer.addLayout(layout)
+            return layout
 
-        self.english_names_only_check = QCheckBox("카드이름만 영어로(고인물용)")
-        self.remove_patch_check = QCheckBox("패치 제거")
+        def label(text, kind=""):
+            widget = QLabel(text)
+            widget.setTextFormat(Qt.TextFormat.PlainText)
+            widget.setObjectName(kind)
+            return widget
 
-        self.run_button = QPushButton("패치 시작")
-        self.log_box = QTextEdit()
-        self.log_box.setReadOnly(True)
+        def button(text, slot, kind=""):
+            widget = QPushButton(text)
+            widget.setObjectName(kind)
+            widget.setCursor(Qt.CursorShape.PointingHandCursor)
+            widget.clicked.connect(slot)
+            return widget
 
-        # --- Layouts ---
-        main_layout = QVBoxLayout(self)
+        def rule():
+            line = QFrame()
+            line.setObjectName("rule")
+            line.setFixedHeight(1)
+            outer.addWidget(line)
 
-        options_group = QGroupBox("패치 종류")
-        options_layout = QHBoxLayout()
-        options_layout.addWidget(self.mistranslation_check)
-        # options_layout.addWidget(self.image_check)
-        options_layout.addWidget(self.english_names_only_check)
-        options_layout.addWidget(self.remove_patch_check)
-        options_group.setLayout(options_layout)
+        def checked(key, default=False):
+            return self.settings.value(key, default, type=bool) if self.settings else default
 
-        log_group = QGroupBox("로그")
-        log_layout = QVBoxLayout()
-        log_layout.addWidget(self.log_box)
-        log_group.setLayout(log_layout)
+        top = row()
+        top.addWidget(label("MTG Arena", "title"))
+        top.addWidget(label("한국어 패처", "muted"))
+        top.addStretch()
+        top.addWidget(label(f"v{__version__}", "version"))
+        self.updates = button("업데이트 확인", self.check_updates, "link")
+        top.addWidget(self.updates)
+        rule()
+        paths = row()
+        paths.addWidget(label("설치 위치", "section"))
+        self.locations = QComboBox()
+        self.locations.setMinimumContentsLength(18)
+        self.locations.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        paths.addWidget(self.locations, 1)
+        self.browse = button("폴더 선택", self.select_folder)
+        paths.addWidget(self.browse)
+        previous = self.settings.value("raw", "") if interactive else ""
+        for install in launcher.discover(previous) if interactive else []:
+            self.add_install(install)
+        self.locations.setPlaceholderText("Arena 설치 폴더를 선택하세요")
+        outer.addWidget(label("패치 옵션", "section"))
+        options = row()
+        self.translate = Option("한글 오역 교정")
+        self.translate.setChecked(checked("translate", True))
+        self.english = Option("카드 이름은 영어로")
+        self.english.setChecked(checked("english"))
+        options.addWidget(self.translate)
+        options.addSpacing(24)
+        options.addWidget(self.english)
+        options.addStretch()
+        fonts = row()
+        fonts.addWidget(label("글꼴 선택", "section"))
+        self.fonts = QComboBox()
+        self.fonts.addItem("시스템 기본 글꼴", None)
+        for name in arena_fonts.FONTS:
+            self.fonts.addItem(name, name)
+        self.custom = self.settings.value("custom", "") if interactive else ""
+        if self.custom:
+            self.fonts.addItem(Path(self.custom).name, "custom")
+        selected = self.settings.value("launcherFont", "keep") if interactive else "keep"
+        self.fonts.setCurrentIndex(max(0, self.fonts.findData(selected)))
+        fonts.addWidget(self.fonts, 1)
+        self.choose_font = button("글꼴 추가", self.select_font)
+        fonts.addWidget(self.choose_font)
+        style = row()
+        style.addWidget(label("크기"))
+        self.font_size = QComboBox()
+        for size in arena_fonts.SIZES:
+            self.font_size.addItem(f"{size}%", size)
+        style.addWidget(self.font_size)
+        style.addWidget(label("굵기"))
+        self.font_weight = QComboBox()
+        for name, weight in arena_fonts.WEIGHTS.items():
+            self.font_weight.addItem(name, weight)
+        style.addWidget(self.font_weight)
+        for box, key, default in ((self.font_size, "fontSize", 100), (self.font_weight, "fontWeight", 0)):
+            value = self.settings.value(key, default, type=int) if interactive else default
+            box.setCurrentIndex(box.findData(value if box.findData(value) >= 0 else default))
+        style.addStretch()
+        self.font_revert = button("글꼴 복원", lambda: self.change_game_font(True))
+        self.font_apply = button("글꼴 적용", lambda: self.change_game_font(False))
+        style.addWidget(self.font_revert)
+        style.addWidget(self.font_apply)
+        self.preview = label("", "preview")
+        self.preview.setWordWrap(True)
+        outer.addWidget(self.preview)
+        self.font_note = label("", "muted")
+        self.font_note.setWordWrap(True)
+        outer.addWidget(self.font_note)
+        rule()
+        outer.addWidget(label("실행 설정", "section"))
+        self.after = Option("패치가 끝나면 Arena 실행")
+        self.after.setChecked(checked("after"))
+        self.auto = Option("패처를 열면 적용 상태를 확인하고 필요한 패치 후 Arena 실행")
+        self.auto.setChecked(checked("auto"))
+        outer.addWidget(self.after)
+        outer.addWidget(self.auto)
+        outer.addStretch()
+        rule()
+        status = row()
+        self.status = label("게임을 종료한 상태에서 패치를 적용하세요." if self.current()
+                            else "Arena 설치 폴더 또는 Raw 폴더를 선택하세요.", "muted")
+        self.status.setWordWrap(True)
+        status.addWidget(self.status, 1)
+        self.details = button("작업 기록", self.toggle_log, "link")
+        status.addWidget(self.details)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(300)
+        self.log.setFixedHeight(134)
+        self.log.hide()
+        outer.addWidget(self.log)
+        actions = row()
+        self.revert = button("전체 복원", self.restore, "link")
+        actions.addWidget(self.revert)
+        self.repair = button("게임 글꼴 복구", self.restore_fonts)
+        actions.addWidget(self.repair)
+        actions.addStretch()
+        self.play = button("게임 실행", self.launch)
+        self.apply_button = button("패치 적용", self.manual_patch, "primary")
+        actions.addWidget(self.play)
+        actions.addWidget(self.apply_button)
+        self.inputs = [self.locations, self.browse, self.translate, self.english, self.fonts, self.choose_font,
+                       self.font_size, self.font_weight, self.after, self.auto, self.updates]
+        self.locations.currentIndexChanged.connect(self.save)
+        self.locations.currentIndexChanged.connect(self.check_fonts)
+        self.fonts.currentIndexChanged.connect(self.font_changed)
+        self.font_size.currentIndexChanged.connect(self.style_changed)
+        self.font_weight.currentIndexChanged.connect(self.style_changed)
+        for check in (self.translate, self.english, self.after, self.auto):
+            check.toggled.connect(self.save)
+        self.font_changed()
+        self.initializing = False
+        self.check_fonts()
+        if interactive and self.auto.isChecked() and self.current() and self.current().executable:
+            if previous and Path(previous) != self.current().raw:
+                self.auto.setChecked(False)
+                self.status.setText("설치 위치가 바뀌었습니다. 위치를 확인하고 자동 실행을 다시 켜세요.")
+            else:
+                QTimer.singleShot(0, self.autostart)
 
-        main_layout.addWidget(options_group)
-        # main_layout.addWidget(name_group)
-        main_layout.addWidget(self.run_button)
-        main_layout.addWidget(log_group)
+    def add_install(self, install):
+        full_path = install.executable or install.raw
+        short = str(full_path.parent if full_path.suffix == ".exe" else full_path)
+        if len(short) > 48:
+            short = short[:12] + "…" + short[-33:]
+        self.locations.addItem(f"{install.label}    {short}", install)
+        self.locations.setItemData(self.locations.count()-1, str(full_path), Qt.ItemDataRole.ToolTipRole)
 
-        # --- Connections ---
-        self.mistranslation_check.stateChanged.connect(self.update_ui_state)
-        # self.image_check.stateChanged.connect(self.update_ui_state)
-        self.english_names_only_check.stateChanged.connect(self.update_ui_state)
-        self.remove_patch_check.stateChanged.connect(self.update_ui_state)
-        # self.image_check.stateChanged.connect(self.show_image_warning)
-        self.run_button.clicked.connect(self.start_patch)
+    def current(self):
+        return self.locations.currentData()
 
-        # --- Initial State ---
-        self.update_ui_state()
+    def select_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "Arena 설치 폴더 또는 Raw 폴더")
+        if not path:
+            return
+        install = launcher.identify(path)
+        if not install:
+            self.status.setText("게임 데이터를 찾지 못했습니다. Arena에서 다운로드를 완료하세요.")
+            return
+        self.add_install(install)
+        self.locations.setCurrentIndex(self.locations.count() - 1)
+        if not self.repair_needed:
+            self.status.setText("설치 위치를 선택했습니다.")
 
-    def update_ui_state(self):
-        is_remove = self.remove_patch_check.isChecked()
+    def select_font(self):
+        path, _ = QFileDialog.getOpenFileName(self, "한글 글꼴 선택", "", "글꼴 (*.ttf *.otf)")
+        if not path:
+            return
+        try:
+            if Path(path).stat().st_size > 32 * 1024 * 1024:
+                raise ValueError("32MB 이내의 글꼴을 선택하세요.")
+            arena_fonts.validate_font(Path(path).read_bytes())
+        except (OSError, ValueError) as error:
+            self.status.setText(str(error))
+            return
+        self.custom = path
+        current = self.fonts.findData("custom")
+        if current < 0:
+            self.fonts.addItem(Path(path).name, "custom")
+            current = self.fonts.count() - 1
+        self.fonts.setItemText(current, Path(path).name)
+        self.fonts.setCurrentIndex(current)
+        self.font_changed()
 
-        if is_remove:
-            # '패치 제거'가 선택되면 다른 모든 옵션을 비활성화
-            self.mistranslation_check.setChecked(False)
-            # self.image_check.setChecked(False)
-            self.english_names_only_check.setChecked(False)
+    def font_path(self):
+        name = self.fonts.currentData()
+        if name == "custom":
+            return self.custom
+        return str(arena_fonts.preset(name)) if name else name
 
-            self.mistranslation_check.setEnabled(False)
-            # self.image_check.setEnabled(False)
-            self.english_names_only_check.setEnabled(False)
-            # self.name_group.setEnabled(False)
-            
-            self.run_button.setEnabled(True)
-            self.run_button.setText("패치 제거 시작")
+    def font_changed(self):
+        if self.preview_id >= 0:
+            QFontDatabase.removeApplicationFont(self.preview_id)
+            self.preview_id = -1
+        path = self.font_path()
+        font = QFont(self.default_font)
+        self.font_digest = None
+        if path:
+            try:
+                if Path(path).stat().st_size > 32 * 1024 * 1024:
+                    raise ValueError("글꼴 크기를 확인하세요.")
+                content = Path(path).read_bytes()
+                arena_fonts.validate_font(content)
+                self.preview_id = QFontDatabase.addApplicationFont(path)
+                families = QFontDatabase.applicationFontFamilies(self.preview_id)
+                if not families:
+                    raise ValueError("글꼴을 불러올 수 없습니다.")
+                font.setFamily(families[0])
+                self.font_digest = hashlib.sha256(content).hexdigest()
+            except (ValueError, OSError):
+                self.preview_id = -1
+        self.setFont(font)
+        self.preview.setFont(font)
+        self.preview.setText("Lightning Bolt   ·   번개는 원하는 목표에게 피해 3점을 입힌다." if path else
+                             "한글 글꼴을 선택하면 여기에 미리 표시됩니다.")
+        self.style_changed()
+
+    def selected_font_option(self):
+        if self.font_digest:
+            return launcher.font_option(self.font_digest, self.font_size.currentData(), self.font_weight.currentData())
+        return None
+
+    def show_font_status(self):
+        if self.font_path() and not self.font_digest:
+            note = "글꼴을 열 수 없습니다. 파일을 다시 선택하세요."
+        elif sys.platform != "win32":
+            note = "이 환경에서는 런처에서 글꼴을 미리 볼 수 있습니다."
+        elif not self.game_fonts_available or self.repair_needed:
+            note = "메뉴와 카드 글꼴을 적용하려면 Arena 설치 위치와 게임 파일을 확인하세요."
+        elif self.applied_font and self.applied_font == self.selected_font_option():
+            note = ""
+        elif self.applied_font == "incomplete":
+            note = "게임 글꼴 파일이 일부 변경됐습니다. 게임을 종료하고 글꼴을 다시 적용하세요."
+        elif self.applied_font and not self.font_digest:
+            note = "게임에 적용된 글꼴이 있습니다. 원래대로 되돌리려면 글꼴 복원을 누르세요."
+        elif not self.font_digest:
+            note = "글꼴을 고르면 메뉴와 카드에 적용하기 전에 미리 볼 수 있습니다."
+        else:
+            note = "선택한 글꼴 설정은 미적용 상태입니다. 게임에 반영하려면 글꼴 적용을 누르세요."
+        self.font_note.setText(note)
+        self.font_note.setVisible(bool(note))
+
+    def style_changed(self):
+        size = round(19 * self.font_size.currentData() / 100)
+        weight = 400 + self.font_weight.currentData() * 150
+        self.preview.setStyleSheet(f"QLabel#preview {{ font-size:{size}px; font-weight:{weight}; }}")
+        self.show_font_status()
+        self.save()
+
+    def save(self):
+        if self.sender() == self.locations and self.current():
+            self.status.setText("설치 위치를 선택했습니다.")
+        if self.settings and not self.initializing:
+            for key in ("translate", "english", "after", "auto"):
+                self.settings.setValue(key, getattr(self, key).isChecked())
+            if self.current():
+                self.settings.setValue("raw", str(self.current().raw))
+            self.settings.setValue("custom", self.custom)
+            name = self.fonts.currentData()
+            self.settings.setValue("launcherFont", "keep" if name is None else name)
+            self.settings.setValue("fontSize", self.font_size.currentData())
+            self.settings.setValue("fontWeight", self.font_weight.currentData())
+            self.settings.setValue("font", "keep")
+        self.refresh()
+
+    def refresh(self):
+        idle = self.worker is None
+        for control in self.inputs:
+            control.setEnabled(idle)
+        available = idle and self.current() is not None
+        playable = available and bool(self.current().executable)
+        self.revert.setEnabled(available)
+        self.repair.setVisible(self.repair_needed)
+        self.repair.setEnabled(available and self.repair_needed)
+        self.font_apply.setVisible(sys.platform == "win32")
+        self.font_apply.setEnabled(available and self.game_fonts_available and not self.repair_needed
+                                   and self.preview_id >= 0)
+        self.font_revert.setVisible(self.game_font_backup and not self.repair_needed)
+        self.font_revert.setEnabled(available and self.game_font_backup)
+        self.play.setEnabled(playable and not self.repair_needed)
+        self.auto.setEnabled(playable)
+        self.after.setEnabled(playable)
+        self.apply_button.setEnabled(available and not self.repair_needed and
+                                     (self.translate.isChecked() or self.english.isChecked()))
+
+    def check_fonts(self):
+        self.game_fonts_available = self.game_font_backup = False
+        self.applied_font = None
+        try:
+            self.repair_needed = bool(self.current() and launcher.needs_font_repair(self.current()))
+            if self.repair_needed:
+                self.status.setText("이전 글꼴 패치로 로딩이 멈출 수 있습니다. 게임 글꼴을 복구하세요.")
+            if sys.platform == "win32" and self.current() and self.current().executable:
+                install = self.current()
+                record = launcher.store_path(install) / "installed.json"
+                state = json.loads(record.read_text(encoding="utf8")) if record.is_file() else {}
+                self.game_font_backup = all(key in state for key in launcher.UI_FILES)
+                try:
+                    paths = launcher.ui_files(install) | launcher.collect(install, None, True)
+                except ValueError as error:
+                    self.font_apply.setToolTip(str(error))
+                else:
+                    self.applied_font = launcher.installed_font(paths, state)
+                    self.game_fonts_available = True
+                    self.font_apply.setToolTip("메뉴와 카드의 제목·본문을 함께 변경합니다.")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            self.repair_needed = True
+            self.status.setText(f"백업 기록을 확인하세요. {error}")
+        self.show_font_status()
+        self.refresh()
+
+    def manual_patch(self):
+        self.check_fonts()
+        if not self.apply_button.isEnabled():
+            return
+        selected = self.selected_font_option()
+        if self.game_fonts_available and selected and selected == self.applied_font:
+            self.start(game_font=self.font_path(), include_font=True)
+            return
+        if self.game_fonts_available and selected:
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle("패치 적용")
+            dialog.setText("번역과 함께 선택한 글꼴도 적용할까요?")
+            dialog.setInformativeText(f"{self.fonts.currentText()}  ·  {self.font_size.currentText()}  ·  "
+                                      f"{self.font_weight.currentText()}\n게임 메뉴와 카드가 함께 바뀝니다.")
+            both = dialog.addButton("함께 적용", QMessageBox.ButtonRole.AcceptRole)
+            only_db = dialog.addButton("번역만 적용", QMessageBox.ButtonRole.ActionRole)
+            dialog.addButton(QMessageBox.StandardButton.Cancel)
+            dialog.setDefaultButton(both)
+            dialog.exec()
+            if dialog.clickedButton() == both:
+                self.start(game_font=self.font_path(), include_font=True)
+                return
+            if dialog.clickedButton() != only_db:
+                return
+        self.start()
+
+    def change_game_font(self, restore):
+        if restore:
+            title = "글꼴 복원"
+            message = "패처가 변경한 게임 글꼴을 모두 원본으로 복원할까요?"
+        else:
+            title = "글꼴 적용"
+            message = (f"게임 메뉴와 카드에 다음 글꼴을 적용할까요?\n{self.fonts.currentText()}  ·  "
+                       f"{self.font_size.currentText()}  ·  {self.font_weight.currentText()}\n\n"
+                       "게임 업데이트 후에는 원래 글꼴로 돌아갈 수 있습니다. "
+                       "글자가 잘리거나 로딩 문제가 생기면 글꼴 복원을 이용하세요.")
+        message += "\n\nArena를 종료한 상태에서 진행하세요. 번역 DB는 유지합니다."
+        if QMessageBox.question(self, title, message, QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) == QMessageBox.Yes:
+            self.start(game_font=None if restore else self.font_path(), restore_fonts=restore)
+
+    def restore_fonts(self):
+        answer = QMessageBox.question(self, "게임 글꼴 복구",
+            "패처가 변경한 게임 글꼴을 원본으로 복구할까요?\n번역 DB는 유지합니다. Arena가 다음 실행 때 파일을 다시 검사할 수 있습니다.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            self.start(restore_fonts=True)
+
+    def toggle_log(self):
+        self.log.setVisible(not self.log.isVisible())
+        self.details.setText("기록 닫기" if self.log.isVisible() else "작업 기록")
+        self.resize(self.width(), self.height() + (147 if self.log.isVisible() else -147))
+
+    def check_updates(self):
+        self.start_update()
+
+    def start_update(self, release=None):
+        if self.worker is not None:
+            return
+        self.worker = UpdateWorker(self, release)
+        self.worker.finished.connect(self.update_finished)
+        self.updates.setText("확인 중…" if release is None else "다운로드 중…")
+        self.report("GitHub에서 최신 공개 버전을 확인합니다." if release is None else "업데이트 파일을 받고 있습니다.")
+        self.refresh()
+        self.worker.start()
+
+    def update_finished(self):
+        worker, self.worker = self.worker, None
+        worker.deleteLater()
+        self.updates.setText("업데이트 확인")
+        self.refresh()
+        if worker.failure:
+            self.report(worker.failure)
+            QMessageBox.warning(self, "업데이트 설치 실패" if worker.installing else "업데이트 확인 실패", worker.failure)
+            return
+        if worker.installing:
+            QApplication.quit()
             return
 
-        # '패치 제거'가 선택되지 않은 경우, 다른 옵션들을 다시 활성화
-        self.mistranslation_check.setEnabled(True)
-        # self.image_check.setEnabled(True)
-        self.english_names_only_check.setEnabled(True)
+        tag = worker.release["tag_name"]
+        current = tuple(map(int, __version__.split(".")))
+        latest = tuple(map(int, tag[1:].split(".")))
+        versions = f"설치된 버전  v{__version__}\nGitHub 최신 공개 버전  {tag}"
+        if latest <= current:
+            message = ("최신 버전을 사용 중입니다." if latest == current
+                       else "설치된 버전이 최신 공개 버전보다 높습니다. 업데이트가 필요 없습니다.")
+            self.report(message)
+            QMessageBox.information(self, "업데이트 확인", f"{message}\n\n{versions}")
+            return
+        frozen = getattr(sys, "frozen", False) and platform.system() in ("Windows", "Darwin")
+        question = "업데이트를 설치할까요?" if frozen else "GitHub 릴리스 페이지를 열까요?"
+        self.report(f"새 버전 {tag}이 있습니다.")
+        if QMessageBox.question(self, "새 버전 알림", f"{versions}\n\n{question}",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            if frozen:
+                self.start_update(worker.release)
+            elif not webbrowser.open(f"{RELEASE_ROOT}/tag/{tag}"):
+                QMessageBox.warning(self, "업데이트 확인", "브라우저를 열 수 없습니다.")
 
-        is_mistranslation = self.mistranslation_check.isChecked()
-        is_images = False # self.image_check.isChecked()
-        is_english_only = self.english_names_only_check.isChecked()
-
-
-        can_run = is_mistranslation or is_images or is_english_only
-        self.run_button.setEnabled(can_run)
-
-        texts = []
-        if is_images:
-            texts.append("실물카드")
-        if is_mistranslation:
-            texts.append("오역")
-        if is_english_only:
-            texts.append("영문 이름")
-
-        if texts:
-            self.run_button.setText(f"{ ' & '.join(texts)} 패치 시작")
+    def autostart(self):
+        if not self.auto.isChecked() or self.repair_needed:
+            return
+        if self.apply_button.isEnabled():
+            self.start(automatic=True)
         else:
-            self.run_button.setText("옵션을 선택하세요")
+            self.launch()
 
-    def start_patch(self):
-        self.run_button.setText("패치 진행 중...")
-        self.run_button.setEnabled(False)
-        self.log_box.clear()
+    def restore(self):
+        answer = QMessageBox.question(self, "전체 복원", "번역과 게임 글꼴을 모두 원본으로 되돌릴까요?\n선택한 글꼴은 미리보기에만 남고 자동 실행은 해제됩니다.",
+                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            self.auto.setChecked(False)
+            self.start(restore=True)
 
-        patch_options = {
-            'mistranslation': self.mistranslation_check.isChecked(),
-            'images': False, # self.image_check.isChecked(),
-            'english_names_only': self.english_names_only_check.isChecked(),
-            'remove_patch': self.remove_patch_check.isChecked(),
-            'name_option': 'art_only'
-        }
-        # if self.real_english_radio.isChecked():
-        #     patch_options['name_option'] = 'real_english'
-        # elif self.unofficial_korean_radio.isChecked():
-        #     patch_options['name_option'] = 'unofficial_korean'
+    def launch(self):
+        try:
+            launcher.launch(self.current())
+            self.status.setText("Arena 실행을 요청했습니다.")
+        except Exception as error:
+            self.status.setText(str(error))
 
-        # --- Threading Setup ---
-        self.thread = QThread()
-        self.worker = PatchWorker(patch_options)
-        self.worker.moveToThread(self.thread)
+    def start(self, automatic=False, restore=False, restore_fonts=False, game_font=None, include_font=False):
+        if self.worker or not self.current():
+            return
+        self.log.clear()
+        self.manual_run = not (automatic or restore or restore_fonts or (game_font and not include_font))
+        self.status.setText("설치 파일과 백업을 확인하고 있습니다…")
+        self.open_after = (not (restore or restore_fonts or (game_font and not include_font)) and
+                           (automatic or self.after.isChecked()) and bool(self.current().executable))
+        options = (dict(game_font=game_font, size=self.font_size.currentData(),
+                        weight=self.font_weight.currentData()) if game_font else
+                   dict(translate=self.translate.isChecked(), english=self.english.isChecked(),
+                        restore_fonts=restore_fonts, restore=restore))
+        if include_font:
+            options.update(translate=self.translate.isChecked(), english=self.english.isChecked(),
+                           include_font=True)
+        self.worker = PatchWorker(self.current(), options, self)
+        self.worker.message.connect(self.report)
+        self.worker.finished.connect(self.complete)
+        self.refresh()
+        self.worker.start()
 
-        self.thread.started.connect(self.worker.run)
-        self.worker.finished.connect(self.thread.quit)
-        self.worker.finished.connect(self.worker.deleteLater)
-        self.thread.finished.connect(self.thread.deleteLater)
-        self.worker.log.connect(self.append_log)
-        self.thread.finished.connect(self.on_patch_finished)
+    def report(self, text):
+        self.status.setText(text)
+        self.log.appendPlainText(text)
 
-        self.thread.start()
-
-    def append_log(self, message, update_last_line=False):
-        if update_last_line and self._last_log_was_update:
-            cursor = self.log_box.textCursor()
-            cursor.movePosition(QTextCursor.End)
-            cursor.movePosition(QTextCursor.StartOfBlock, QTextCursor.MoveAnchor)
-            cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
-            cursor.insertText(message)
+    def complete(self):
+        failure = self.worker.failure
+        unchanged = self.worker.changed is False
+        self.worker.deleteLater()
+        self.worker = None
+        self.refresh()
+        if failure:
+            self.report("작업 중단 · " + failure)
         else:
-            self.log_box.append(message)
-        
-        self._last_log_was_update = update_last_line
+            self.check_fonts()
+            if self.manual_run and unchanged:
+                self.open_after = bool(self.current().executable) and not self.repair_needed
+                message = "변경 사항이 없습니다. 선택한 패치가 이미 적용되어 있습니다."
+                if self.open_after:
+                    message += "\n확인을 누르면 Arena를 실행합니다."
+                QMessageBox.information(self, "패치 확인", message)
+            if self.open_after and not self.repair_needed:
+                self.launch()
 
-    def on_patch_finished(self):
-        self.run_button.setText("완료!")
-        self.append_log("3초 후 자동으로 종료됩니다...")
-        QTimer.singleShot(3000, self.close)
+    def closeEvent(self, event):
+        if self.worker:
+            event.ignore()
+            self.status.setText("진행 중인 작업이 끝난 뒤 닫을 수 있습니다.")
+        else:
+            super().closeEvent(event)
+
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    
+    app.setApplicationName("MTGA Korean Launcher")
+    app.setOrganizationName("deabbo")
     if sys.argv[1:] == ["--self-test"]:
         from smoke_patch import verify
         try:
@@ -1104,10 +1525,11 @@ if __name__ == "__main__":
             traceback.print_exc()
             sys.exit(1)
         sys.exit(0)
-
-    # Run the update check before starting the main window
-    check_for_updates()
-
+    lock = QLockFile(str(Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation)) /
+                         "deabbo-mtga-launcher.lock"))
+    if not lock.tryLock(0):
+        QMessageBox.information(None, "한국어 패처", "이미 실행 중인 패처를 확인하세요.")
+        sys.exit(0)
     window = PatcherWindow()
     window.show()
     sys.exit(app.exec())

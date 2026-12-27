@@ -1,9 +1,57 @@
-<resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
-    <style name="Base.Theme.Mtgakrpatcher" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your light theme here. -->
-        <item name="android:windowBackground">?android:attr/colorBackground</item>
+<resources>
+    <style name="Base.Theme.Mtgakrpatcher" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">#121B23</item>
+        <item name="colorSurface">#1B2833</item>
+        <item name="colorOnSurface">#EFF3F5</item>
+        <item name="colorPrimary">#EDC387</item>
+        <item name="colorOnPrimary">#1B2025</item>
+        <item name="android:colorBackground">#121B23</item>
     </style>
-
     <style name="Theme.Mtgakrpatcher" parent="Base.Theme.Mtgakrpatcher" />
+    <style name="Row">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:gravity">center_vertical</item>
+    </style>
+    <style name="Stretch">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:textColor">#EFF3F5</item>
+    </style>
+    <style name="Quiet" parent="Widget.Material3.Button.TextButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:paddingHorizontal">10dp</item>
+    </style>
+    <style name="Selector" parent="Stretch">
+        <item name="android:minHeight">48dp</item>
+    </style>
+    <style name="Check" parent="Widget.Material3.CompoundButton.CheckBox">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+    <style name="Caption">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">#BDCAD2</item>
+    </style>
+    <style name="Hint" parent="Caption">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:lineSpacingExtra">3dp</item>
+        <item name="android:paddingVertical">4dp</item>
+    </style>
+    <style name="Section" parent="Caption">
+        <item name="android:layout_marginTop">16dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">#EDC387</item>
+    </style>
 </resources>

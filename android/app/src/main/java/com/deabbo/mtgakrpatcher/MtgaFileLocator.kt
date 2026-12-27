@@ -27,12 +27,12 @@ object MtgaFileLocator {
         }
 
         val cardDb = dir.listFiles { f ->
-            f.isFile && f.name.startsWith("Raw_CardDatabase_") && f.name.endsWith(".mtga")
-        }?.firstOrNull()
+            f.isFile && WirelessInput.validPath(f.absolutePath) && f.name.startsWith("Raw_CardDatabase_") && f.name.endsWith(".mtga")
+        }?.also { check(it.size <= 1) { "DB가 여러 개입니다. 게임 업데이트를 먼저 완료하세요." } }?.singleOrNull()
 
         val clientDb = dir.listFiles { f ->
-            f.isFile && f.name.startsWith("Raw_ClientLocalization_") && f.name.endsWith(".mtga")
-        }?.firstOrNull()
+            f.isFile && WirelessInput.validPath(f.absolutePath) && f.name.startsWith("Raw_ClientLocalization_") && f.name.endsWith(".mtga")
+        }?.also { check(it.size <= 1) { "DB가 여러 개입니다. 게임 업데이트를 먼저 완료하세요." } }?.singleOrNull()
 
         if (cardDb != null) log("성공: 카드 데이터베이스를 찾았습니다: ${cardDb.name}")
         else log("경고: 카드 데이터베이스 파일을 찾지 못했습니다.")

@@ -1,79 +1,66 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="16dp">
-
-    <Button
-        android:id="@+id/helpButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp"
-        android:text="도움말 (처음 쓰시나요?)" />
-
-    <Button
-        android:id="@+id/connectionButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp"
-        android:text="연결 방식 설정" />
-
-    <Button
-        android:id="@+id/shizukuDownloadButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp"
-        android:text="Shizuku 앱 설치/열기 (Play 스토어)"
-        android:visibility="gone" />
-
-    <TextView
-        android:id="@+id/statusText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Shizuku 권한 확인 중..."
-        android:textSize="14sp"
-        android:paddingBottom="12dp" />
-
-    <CheckBox
-        android:id="@+id/mistranslationCheck"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="한글 오역 패치"
-        android:checked="true" />
-
-    <CheckBox
-        android:id="@+id/englishNamesOnlyCheck"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="카드이름만 영어로 (고인물용)" />
-
-    <CheckBox
-        android:id="@+id/removePatchCheck"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="패치 제거" />
-
-    <Button
-        android:id="@+id/runButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="오역 패치 시작" />
-
-    <ScrollView
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_marginTop="12dp">
-
-        <TextView
-            android:id="@+id/logText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textSize="12sp"
-            android:text="" />
+    android:id="@+id/screen" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:fitsSystemWindows="true">
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:fillViewport="true">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:paddingHorizontal="20dp" android:paddingVertical="16dp">
+            <LinearLayout style="@style/Row">
+                <TextView style="@style/Stretch" android:text="Arena 한국어 패처"
+                    android:textSize="23sp" android:textStyle="bold" />
+                <Button style="@style/Quiet" android:id="@+id/helpButton" android:text="도움말" />
+            </LinearLayout>
+            <TextView style="@style/Hint" android:id="@+id/legacyWarning" android:visibility="gone"
+                android:textColor="#FFB7A3" android:text="구버전 패처도 설치돼 있습니다. 이전 앱의 Shizuku 권한과 페어링 등록을 해제하고 구버전을 삭제하세요." />
+            <TextView style="@style/Section" android:text="기기 연결" />
+            <LinearLayout style="@style/Row">
+                <TextView style="@style/Stretch" android:id="@+id/statusText" android:textSize="14sp"
+                    android:text="연결 방식을 선택하세요." />
+                <Button style="@style/Quiet" android:id="@+id/connectionButton" android:text="연결 설정" />
+            </LinearLayout>
+            <Button style="@style/Quiet" android:id="@+id/shizukuDownloadButton" android:text="Shizuku 앱 설치/열기"
+                android:visibility="gone" />
+            <TextView style="@style/Section" android:text="번역" />
+            <CheckBox style="@style/Check" android:id="@+id/mistranslationCheck" android:checked="true"
+                android:text="한글 오역 교정" />
+            <CheckBox style="@style/Check" android:id="@+id/englishNamesOnlyCheck" android:text="카드 이름은 영어로" />
+            <TextView style="@style/Section" android:text="카드 글꼴" />
+            <LinearLayout style="@style/Row">
+                <Spinner style="@style/Selector" android:id="@+id/fontFace" android:contentDescription="카드 글꼴 선택" />
+                <Button style="@style/Quiet" android:id="@+id/importFont" android:text="파일 선택" />
+            </LinearLayout>
+            <LinearLayout style="@style/Row" android:id="@+id/typeOptions">
+                <TextView style="@style/Caption" android:text="크기" />
+                <Spinner style="@style/Selector" android:id="@+id/fontSize" android:contentDescription="글꼴 크기" />
+                <TextView style="@style/Caption" android:text="굵기" />
+                <Spinner style="@style/Selector" android:id="@+id/fontWeight" android:contentDescription="글꼴 굵기" />
+            </LinearLayout>
+            <TextView style="@style/Hint" android:id="@+id/preview" android:background="@drawable/font_sample"
+                android:padding="14dp" android:textColor="#F6F2EA" android:textSize="17sp"
+                android:text="Lightning Bolt\n번개는 원하는 목표에게 피해 3점을 입힌다." />
+            <TextView style="@style/Hint" android:text="카드 제목과 본문을 바꿉니다. 게임 메뉴는 기본 글꼴을 사용합니다." />
+            <TextView style="@style/Section" android:text="실행" />
+            <CheckBox style="@style/Check" android:id="@+id/openAfter" android:text="패치가 끝나면 Arena 실행" />
+            <TextView style="@style/Hint" android:text="변경 사항이 없으면 확인 후 바로 실행합니다." />
+            <LinearLayout style="@style/Row">
+                <Button style="@style/Quiet" android:id="@+id/restoreButton" android:text="백업 복원" />
+                <TextView style="@style/Stretch" android:id="@+id/appVersion" android:gravity="end"
+                    android:textSize="12sp" android:textColor="#B4C2C9" />
+                <Button style="@style/Quiet" android:id="@+id/checkUpdates" android:text="업데이트 확인" />
+            </LinearLayout>
+            <TextView style="@style/Hint" android:id="@+id/logText" android:textIsSelectable="true" />
+        </LinearLayout>
     </ScrollView>
-
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:background="#1B2833" android:paddingHorizontal="20dp"
+        android:paddingVertical="10dp">
+        <TextView style="@style/Hint" android:id="@+id/progressText" android:accessibilityLiveRegion="polite"
+            android:text="Arena를 완전히 종료한 뒤 적용하세요." />
+        <LinearLayout style="@style/Row">
+            <Button style="@style/Quiet" android:id="@+id/launchGame" android:text="게임 실행" />
+            <Button android:layout_width="0dp" android:layout_weight="1" android:layout_height="56dp"
+                android:layout_marginStart="12dp" android:id="@+id/runButton" android:text="패치 적용" />
+        </LinearLayout>
+    </LinearLayout>
 </LinearLayout>

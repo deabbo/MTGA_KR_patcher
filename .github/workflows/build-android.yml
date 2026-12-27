@@ -6,6 +6,10 @@ jobs:
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    environment: android-release
+    defaults:
+      run:
+        working-directory: android
     steps:
       - uses: actions/checkout@v4
         with:
@@ -14,37 +18,41 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Check release credentials
-        id: signing
+      - name: Build and test without signing credentials
+        run: bash gradlew :app:testDebugUnitTest :app:assembleRelease
+      - name: Verify version and sign only the release APK
         env:
-          READY: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' && secrets.KEY_PASSWORD != '' }}
+          MTGA_V2_P12: ${{ secrets.MTGA_V2_P12 }}
+          MTGA_V2_PASSWORD: ${{ secrets.MTGA_V2_PASSWORD }}
         run: |
-          echo "ready=$READY" >> "$GITHUB_OUTPUT"
-          if [ "$READY" != true ]; then
-            echo "::warning::Signing secrets missing. No Android release."
+          set -euo pipefail
+          test -n "$MTGA_V2_P12" && test -n "$MTGA_V2_PASSWORD" || { echo "::error::Configure android-release secrets"; exit 1; }
+          umask 077
+          store=$(mktemp "$RUNNER_TEMP/mtga.XXXXXX")
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$MTGA_V2_P12" | base64 -d > "$store"
+          unset MTGA_V2_P12
+          tools=$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)")
+          src=app/build/outputs/apk/release/app-release-unsigned.apk
+          code=$(jq -er '.versionCode' version.json)
+          version=$(jq -er '.version' version.json)
+          [[ $code =~ ^[1-9][0-9]*$ ]]
+          "$tools/aapt" dump badging "$src" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.deabbo.mtgakrpatcher.v2' versionCode='$code' versionName='$version'" "$RUNNER_TEMP/badging"
+          "$tools/aapt" dump permissions "$src" > "$RUNNER_TEMP/apk-permissions"
+          if grep -Eq 'READ_PHONE_STATE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE' "$RUNNER_TEMP/apk-permissions"; then
+            echo "::error::Unexpected phone or storage permission"; exit 1
           fi
-      - name: Build and check APK signer against previous release
-        if: steps.signing.outputs.ready == 'true'
-        working-directory: android
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
-          unset KEYSTORE_BASE64
-          bash gradlew :app:testDebugUnitTest :app:assembleRelease
-          cp app/build/outputs/apk/release/app-release.apk mtga_KR_patcher.apk
-          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v1.8.2/mtga_KR_patcher.apk" -o previous.apk
-          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          fingerprint() { "$signer" verify --print-certs "$1" | grep 'certificate SHA-256 digest:'; }
-          old=$(fingerprint previous.apk)
-          new=$(fingerprint mtga_KR_patcher.apk)
-          test -n "$old" && test "$old" = "$new" || exit 1
+          apk="mtga_KR_patcher-android-$code.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias mtgakr2 --ks-pass env:MTGA_V2_PASSWORD --out "$apk" "$src"
+          unset MTGA_V2_PASSWORD
+          digest=$("$tools/apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ { print $NF }')
+          [[ "$digest" =~ ^[a-f0-9]{64}$ && "$digest" == "$(tr -d '[:space:]' < signer.sha256)" ]]
+          sha256sum "$apk" > "$apk.sha256"
       - uses: actions/upload-artifact@v4
-        if: steps.signing.outputs.ready == 'true'
         with:
           name: android
-          path: android/mtga_KR_patcher.apk
+          path: |
+            android/mtga_KR_patcher-android-*.apk
+            android/mtga_KR_patcher-android-*.apk.sha256
           if-no-files-found: error

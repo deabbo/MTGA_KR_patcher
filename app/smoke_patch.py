@@ -7,7 +7,11 @@ from pathlib import Path
 
 
 def verify(patcher):
-    window = patcher.PatcherWindow()
+    window = patcher.PatcherWindow(interactive=False)
+    for label in patcher.arena_fonts.FONTS:
+        face = patcher.arena_fonts.validate_font(patcher.arena_fonts.preset(label).read_bytes())
+        if not all(face.supportsCharacter(ord(c)) for c in "굑떄힣"):
+            raise RuntimeError(f"Missing Hangul in {label}")
     window.show()
     patcher.QApplication.processEvents()
     window.close()
@@ -35,8 +39,12 @@ def verify(patcher):
                 CREATE TABLE Loc(Key TEXT, koKR TEXT);
                 INSERT INTO Loc VALUES ('AbilityHanger/Keyword/Conjure_Title', 'test');
             """)
+        originals = {f: f.read_bytes() for f in (cards, client)}
         previous = os.getcwd()
+        previous_path = patcher.application_path
+        appdata = os.environ.get("APPDATA")
         try:
+            os.environ["APPDATA"] = str(root / "Roaming")
             os.chdir(root)
             if not patcher.find_and_set_mtga_path(print) or not root.samefile(patcher.application_path):
                 raise RuntimeError("Test folder discovery failed. No changes made.")
@@ -56,3 +64,12 @@ def verify(patcher):
                 raise RuntimeError("Repeated recovery changed data")
         finally:
             os.chdir(previous)
+            patcher.application_path = previous_path
+            if appdata is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = appdata
+            for path, data in originals.items():
+                path.write_bytes(data)
+                if path.read_bytes() != data:
+                    raise RuntimeError("Failed to restore disposable database")

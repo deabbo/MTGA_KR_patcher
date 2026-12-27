@@ -11,7 +11,6 @@ jobs:
     uses: ./.github/workflows/build-windows.yml
   android:
     uses: ./.github/workflows/build-android.yml
-    secrets: inherit
   publish:
     needs: [mac, windows, android]
     runs-on: ubuntu-latest
@@ -33,8 +32,16 @@ jobs:
           test "$GITHUB_REF_NAME" = "release/v$version"
           test -s packages/mtga_KR_patcher.exe
           test -s packages/mtga_KR_patcher_mac.zip
-          notes="한국어 누락 문구 자동 복구, 기존 영어 대체 데이터 재처리, GitHub 교정 파일 적용. macOS에서는 압축을 풀고 Raw 폴더에 앱을 넣어 실행하세요."
-          if [ ! -f packages/mtga_KR_patcher.apk ]; then
-            notes="$notes 이번 배포는 Windows와 macOS용입니다. Android 이전 버전은 v1.8.2에서 받을 수 있습니다."
-          fi
+          code=$(jq -er '.versionCode' android/version.json)
+          previous=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .assets[].name' |
+            sed -nE 's/^mtga_KR_patcher-android-([0-9]+)[.]apk$/\1/p' | sort -n | tail -1)
+          [[ $code =~ ^[1-9][0-9]*$ && $code -gt ${previous:-0} ]] || { echo "::error::Increase Android versionCode"; exit 1; }
+          test -s "packages/mtga_KR_patcher-android-$code.apk"
+          (cd packages && sha256sum -c "mtga_KR_patcher-android-$code.apk.sha256")
+          android_version=$(jq -er '.version' android/version.json)
+          notice="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/ANDROID.md"
+          notes=$(printf '%s\n\n' \
+            "**Android $android_version** · mtga_KR_patcher-android-$code.apk" \
+            "**MTGA 오역패치 1.0.0 보안 안내** · 이전 서명 키가 노출됐을 수 있습니다. 덮어쓰기 업데이트를 거절하고 구버전의 Shizuku 권한과 무선 디버깅 등록을 해제한 뒤 MTGA 오역패치만 삭제하세요. Arena와 MTGA 한국어 패처 2.x는 유지하세요." \
+            "[구버전 삭제 및 새 앱 설치 안내]($notice)")
           gh release create "v$version" packages/* --target "$GITHUB_SHA" --title "MTGA KR Patcher v$version" --notes "$notes" --latest

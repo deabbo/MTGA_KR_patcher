@@ -1,78 +1,92 @@
 package com.deabbo.mtgakrpatcher
 
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.pm.PackageInfoCompat
+import org.json.JSONArray
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.OutputStream
+import java.net.URI
+import javax.net.ssl.HttpsURLConnection
 
-/**
- * PC 버전의 check_for_updates()에 대응하지만, 안드로이드는 앱이 스스로를
- * 덮어쓸 수 없기 때문에 "새 버전이 있다"는 사실만 알려주고, 실제 설치는
- * 사용자가 GitHub Releases 페이지에서 직접 받도록 안내합니다.
- *
- * version.json은 android/version.json 경로에 두고, 새 버전을 낼 때마다
- * 이 파일의 "version" 값만 올리면 됩니다. (raw.githubusercontent.com 주소는
- * 저장소에 푸시하는 즉시 몇 분 내로 갱신됩니다. 캐시가 오래 남아있는 경우
- * URL 끝에 ?t=현재시간 같은 캐시 무효화 파라미터를 붙일 수도 있습니다.)
- */
-object VersionChecker {
+/** GitHub APK distribution only. ADB and Shizuku are never used for installation. */
+internal object VersionChecker {
+    private const val REPO = "deabbo/MTGA_KR_patcher"
+    data class Release(val code: Int, val tag: String, val name: String, val size: Long, val hash: String)
 
-    private const val VERSION_CHECK_URL =
-        "https://raw.githubusercontent.com/deabbo/MTGA_KR_patcher/main/android/version.json"
-
-    data class UpdateInfo(
-        val latestVersion: String,
-        val releaseUrl: String,
-        val notes: String?
-    )
-
-    /** 새 버전이 있으면 UpdateInfo를, 없거나 확인에 실패하면 null을 돌려줍니다. */
-    fun checkForUpdate(currentVersion: String): UpdateInfo? {
-        val json = fetchJson() ?: return null
-        val latest = json.optString("version", null) ?: return null
-        val releaseUrl = json.optString(
-            "releaseUrl",
-            "https://github.com/deabbo/MTGA_KR_patcher/releases/latest"
-        )
-        val notes = json.optString("notes", null)
-
-        return if (isNewer(latest, currentVersion)) {
-            UpdateInfo(latest, releaseUrl, notes)
-        } else {
-            null
+    private fun download(url: String, out: OutputStream, limit: Long): String {
+        var uri = URI(url)
+        repeat(5) {
+            require(UpdatePolicy.trusted(uri))
+            val connection = uri.toURL().openConnection() as HttpsURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 10000
+                connection.readTimeout = 20000
+                connection.setRequestProperty("User-Agent", "MTGA-KR-Patcher")
+                when (connection.responseCode) {
+                    301, 302, 303, 307, 308 -> uri = uri.resolve(requireNotNull(connection.getHeaderField("Location")))
+                    200 -> return connection.inputStream.use { UpdatePolicy.copy(it, out, limit) }
+                    else -> error("Release unavailable")
+                }
+            } finally { connection.disconnect() }
         }
+        error("Redirect limit")
     }
 
-    /**
-     * "1.2.10" 같은 점(.)으로 구분된 버전 문자열을 숫자 단위로 비교합니다.
-     * PC 버전은 단순 문자열 비교(latest_version > __version__)를 쓰는데,
-     * 이 방식은 "1.10.0"과 "1.9.0"을 비교하면 문자열상 "1.9.0"이 더 크다고
-     * 잘못 판단하는 문제가 있어(자릿수가 안 맞음), 안드로이드에서는 실제
-     * 숫자로 쪼개서 비교하도록 개선했습니다.
-     */
-    private fun isNewer(latest: String, current: String): Boolean {
-        val latestParts = latest.split(".").map { it.toIntOrNull() ?: 0 }
-        val currentParts = current.split(".").map { it.toIntOrNull() ?: 0 }
-        val maxLen = maxOf(latestParts.size, currentParts.size)
-        for (i in 0 until maxLen) {
-            val l = latestParts.getOrElse(i) { 0 }
-            val c = currentParts.getOrElse(i) { 0 }
-            if (l != c) return l > c
-        }
-        return false
-    }
-
-    private fun fetchJson(): JSONObject? {
-        return try {
-            val conn = (URL(VERSION_CHECK_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                requestMethod = "GET"
+    fun check(): Release? {
+        val bytes = ByteArrayOutputStream()
+        download("https://api.github.com/repos/$REPO/releases?per_page=20", bytes, 2097152)
+        val releases = JSONArray(bytes.toString("UTF-8"))
+        var best: Release? = null
+        for (i in 0 until releases.length()) {
+            val row = releases.getJSONObject(i)
+            val tag = row.getString("tag_name")
+            if (row.optBoolean("draft") || row.optBoolean("prerelease") ||
+                !tag.matches(Regex("v[0-9]+([.][0-9]+){2}"))) continue
+            val assets = row.getJSONArray("assets")
+            for (j in 0 until assets.length()) {
+                val asset = assets.getJSONObject(j)
+                val name = asset.getString("name")
+                val code = UpdatePolicy.code(name) ?: continue
+                val size = asset.optLong("size")
+                val digest = asset.optString("digest")
+                if (code > (best?.code ?: 0) && size in 1..UpdatePolicy.MAX_APK &&
+                    digest.matches(Regex("sha256:[a-f0-9]{64}"))) {
+                    best = Release(code, tag, name, size, digest.substringAfter(':'))
+                }
             }
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            JSONObject(text)
-        } catch (e: Exception) {
-            null // 버전 확인 실패는 조용히 넘어갑니다 (네트워크 문제로 패치 자체를 막으면 안 됨)
         }
+        return best
+    }
+
+    @Suppress("DEPRECATION")
+    private fun cert(info: PackageInfo): ByteArray {
+        val signatures = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures
+        return requireNotNull(signatures?.singleOrNull()).toByteArray()
+    }
+
+    @Suppress("DEPRECATION")
+    @Synchronized fun prepare(context: Context, release: Release): File {
+        val dir = File(context.cacheDir, "verified-update").apply { mkdirs() }
+        val temp = File.createTempFile("apk", ".apk", dir)
+        try {
+            val hash = temp.outputStream().use {
+                download("https://github.com/$REPO/releases/download/${release.tag}/${release.name}", it, release.size)
+            }
+            require(temp.length() == release.size && hash == release.hash)
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+            val own = pm.getPackageInfo(context.packageName, flags)
+            val apk = requireNotNull(pm.getPackageArchiveInfo(temp.path, flags))
+            require(UpdatePolicy.accept(release.code, PackageInfoCompat.getLongVersionCode(own),
+                PackageInfoCompat.getLongVersionCode(apk), own.packageName, apk.packageName, cert(own), cert(apk)))
+            val target = File(dir, "update.apk")
+            check(temp.renameTo(target))
+            return target
+        } finally { temp.delete() }
     }
 }

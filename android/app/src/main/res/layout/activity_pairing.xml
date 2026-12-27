@@ -1,108 +1,61 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fillViewport="true" android:fitsSystemWindows="true">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="20dp">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="직접 페어링" android:textSize="23sp" android:textStyle="bold" />
+        <TextView android:id="@+id/pairingStatusText" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:accessibilityLiveRegion="polite"
+            android:padding="14dp" android:layout_marginVertical="12dp" android:background="@drawable/font_sample" android:textColor="#EDC387"
+            android:text="본인 기기와 신뢰하는 Wi-Fi에서만 이용하세요. 연결하면 패처가 이 기기의 ADB 셸 권한을 사용합니다." />
+        <LinearLayout android:id="@+id/developerGuide" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:paddingVertical="6dp" android:text="휴대전화 정보 → 소프트웨어 정보(삼성) → 빌드번호를 7번 누르고 잠금을 푸세요. 이미 활성화한 경우 개발자 옵션 상단 스위치를 켜세요." />
+        <Button android:id="@+id/aboutDevice" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="휴대전화 정보 열기" />
+        </LinearLayout>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:paddingVertical="6dp" android:text="1. 페어링 설정을 눌러 알림을 허용하세요. 개발자 옵션에서 무선 디버깅을 켜고 항목 이름을 눌러 ‘페어링 코드로 기기 페어링’을 선택하세요." />
 
-<LinearLayout
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:padding="16dp">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:paddingVertical="6dp" android:text="2. 코드 창을 그대로 두고 화면 위에서 아래로 내려 패처 알림을 펼치세요. ‘코드 입력’에 6자리를 보내면 자동으로 연결됩니다." />
 
-    <TextView
-        android:id="@+id/devOptionsStatusText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:textSize="13sp"
-        android:paddingBottom="12dp"
-        android:text="" />
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingBottom="16dp"
-        android:text="아래 버튼을 누르면:\n1) 알림 권한이 아직 없으면 먼저 요청합니다 (코드를 알림으로 입력받기 위해 꼭 필요합니다)\n2) '검색 중...' 알림이 뜨고, 동시에 무선 디버깅 설정 화면으로 이동합니다\n3) 거기서 '페어링 코드로 기기 페어링'을 눌러 6자리 코드를 확인하세요\n4) 코드를 찾으면 같은 알림이 자동으로 '코드 입력' 칸으로 바뀝니다 — 알림을 내려서 그 코드를 입력하면 끝입니다" />
-
-    <Button
-        android:id="@+id/notifyInputButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="12dp"
-        android:text="페어링 시작" />
-
-    <TextView
-        android:id="@+id/pairingStatusText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:textSize="13sp"
-        android:fontFamily="monospace"
-        android:text="" />
-
-    <Button
-        android:id="@+id/toggleManualButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:text="자동 탐지가 안 될 때: 수동으로 IP 입력하기" />
-
-    <LinearLayout
-        android:id="@+id/manualSection"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:visibility="gone">
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="1단계: 페어링 코드로 기기 페어링 화면에 표시된 IP:포트와 코드를 입력하세요."
-            android:paddingBottom="8dp" />
-
-        <EditText
-            android:id="@+id/pairHostPortInput"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="페어링 IP:포트 (예: 192.168.0.5:41235)"
-            android:inputType="text" />
-
-        <EditText
-            android:id="@+id/manualPairCodeInput"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="페어링 코드 (6자리 숫자)"
-            android:inputType="number"
-            android:maxLength="6" />
-
-        <Button
-            android:id="@+id/pairButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="수동 페어링" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="2단계: 페어링 성공 후, 무선 디버깅 메인 화면에 표시되는 IP:포트(페어링 포트와 다름)를 입력하세요."
-            android:paddingBottom="8dp" />
-
-        <EditText
-            android:id="@+id/connectHostPortInput"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="연결 IP:포트 (예: 192.168.0.5:37651)"
-            android:inputType="text" />
-
-        <Button
-            android:id="@+id/connectButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="수동 연결" />
+        <Button android:id="@+id/openSettings" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="페어링 설정 · 개발자 옵션 열기" />
+        <Button android:id="@+id/reconnect" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="연결 다시 시도" />
+        <Button android:id="@+id/manualToggle" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="알림이 안 보이나요? 수동 연결" />
+        <LinearLayout android:id="@+id/manualFields" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="설정과 패처를 분할 화면으로 여세요. 이미 페어링했다면 2단계만 진행하세요." />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#EDC387" android:textSize="16sp" android:textStyle="bold" android:text="1. 처음 한 번 페어링" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="‘페어링 코드로 기기 페어링’을 누르고 창을 닫지 마세요. IP 주소 뒤의 숫자와 6자리 코드를 입력하세요." />
+        <EditText android:id="@+id/pairHostPortInput" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:inputType="number" android:importantForAutofill="no" android:maxLength="5"
+            android:hint="페어링 포트" android:saveEnabled="false" />
+        <EditText android:id="@+id/manualPairCodeInput" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:inputType="numberPassword" android:maxLength="6"
+            android:saveEnabled="false" android:importantForAutofill="no" android:hint="페어링 코드 6자리" />
+        <Button android:id="@+id/pairButton" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="페어링" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp" android:textColor="#EDC387" android:textSize="16sp" android:textStyle="bold" android:text="2. 패처 연결" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="무선 디버깅 첫 화면의 ‘IP 주소 및 포트’에서 콜론(:) 다음 숫자를 입력하세요. 페어링 포트와 다릅니다." />
+        <EditText android:id="@+id/connectHostPortInput" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:inputType="number" android:importantForAutofill="no" android:maxLength="5"
+            android:hint="연결 포트" />
+        <Button android:id="@+id/connectButton" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="이 기기에 연결" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="패치 후 무선 디버깅을 끄세요. 등록을 취소하려면 설정의 페어링된 기기에서 MTGAKRPatcher를 삭제하세요." />
+        </LinearLayout>
     </LinearLayout>
-
-</LinearLayout>
 </ScrollView>
