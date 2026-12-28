@@ -1,5 +1,11 @@
 name: Android signing and compatibility
-on: workflow_call
+on:
+  workflow_call:
+    secrets:
+      MTGA_V2_P12:
+        required: true
+      MTGA_V2_PASSWORD:
+        required: true
 permissions:
   contents: read
 jobs:

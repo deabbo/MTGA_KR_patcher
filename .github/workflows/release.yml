@@ -11,6 +11,9 @@ jobs:
     uses: ./.github/workflows/build-windows.yml
   android:
     uses: ./.github/workflows/build-android.yml
+    secrets:
+      MTGA_V2_P12: ${{ secrets.MTGA_V2_P12 }}
+      MTGA_V2_PASSWORD: ${{ secrets.MTGA_V2_PASSWORD }}
   publish:
     needs: [mac, windows, android]
     runs-on: ubuntu-latest
