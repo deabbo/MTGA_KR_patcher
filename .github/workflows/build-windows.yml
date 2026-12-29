@@ -15,11 +15,8 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install --only-binary=":all:" -r requirements.txt
       - run: python -m unittest -v test_recovery test_updates test_launcher
-      - run: pyinstaller --noconfirm --onefile --windowed --add-data "app/fonts:fonts" --icon=app/logo.ico app/mtga_KR_patcher.py
-      - name: Run packaged patch test
-        run: |
-          $proc = Start-Process -FilePath dist/mtga_KR_patcher.exe -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
-          exit $proc.ExitCode
+      - name: Build Windows EXE and test normal and legacy update startup
+        run: python tools/build_windows.py
       - uses: actions/upload-artifact@v4
         with:
           name: windows

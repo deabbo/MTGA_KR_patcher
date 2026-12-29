@@ -1,6 +1,10 @@
 name: Android signing and compatibility
 on:
   workflow_call:
+    outputs:
+      reused:
+        description: An unchanged, previously signed APK was verified and copied
+        value: ${{ jobs.previous.outputs.reused }}
     secrets:
       MTGA_V2_P12:
         required: true
@@ -9,7 +13,49 @@ on:
 permissions:
   contents: read
 jobs:
+  previous:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      reused: ${{ steps.check.outputs.reused }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reuse the signed APK only for unchanged Android sources
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          tag=$(jq -er '.tag_name' <<< "$release")
+          [[ $tag =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          if ! git diff --quiet "refs/tags/$tag" HEAD -- android; then exit 0; fi
+          code=$(jq -er '.versionCode' android/version.json)
+          [[ $code =~ ^[1-9][0-9]*$ ]]
+          apk="mtga_KR_patcher-android-$code.apk"
+          hash=$(jq -er --arg name "$apk" '.assets[] | select(.name == $name) | .digest' <<< "$release")
+          [[ $hash =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release download "$tag" --pattern "$apk"
+          echo "${hash#sha256:}  $apk" > "$apk.sha256"
+          sha256sum -c "$apk.sha256"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          digest=$("$signer" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ { print $NF }')
+          [[ "$digest" =~ ^[a-f0-9]{64}$ && "$digest" == "$(tr -d '[:space:]' < android/signer.sha256)" ]]
+          echo 'reused=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.check.outputs.reused == 'true'
+        with:
+          name: android
+          path: |
+            mtga_KR_patcher-android-*.apk
+            mtga_KR_patcher-android-*.apk.sha256
+          if-no-files-found: error
   android:
+    needs: previous
+    if: needs.previous.outputs.reused != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: android-release

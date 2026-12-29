@@ -30,6 +30,19 @@ class UpdateTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.target = Path(directory.name) / "verified.exe"
 
+    def test_windows_updater_requests_independent_restart(self):
+        with patch.object(app.platform, "system", return_value="Windows"), \
+                patch.object(app.sys, "executable", str(self.target)), \
+                patch.dict(app.os.environ, SystemRoot="C:/Windows", PYINSTALLER_RESET_ENVIRONMENT="0"), \
+                patch.object(app.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+                patch.object(app, "verified_download", return_value="verified"), \
+                patch.object(app.subprocess, "Popen") as spawn:
+            app.install_update(self.release)
+        spawn.assert_called_once()
+        env = spawn.call_args.kwargs["env"]
+        self.assertEqual(env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
+        self.assertEqual(env["MTGA_EXE"], str(self.target))
+
     @patch.object(app.requests, "get")
     def test_verify(self, get):
         response = get.return_value.__enter__.return_value

@@ -29,7 +29,7 @@ else:
     import arena_fonts
 
 # --- Auto-Update Logic ---
-__version__ = "1.9.5"
+__version__ = "2.0.0"
 VERSION_CHECK_URL = "https://api.github.com/repos/deabbo/MTGA_KR_patcher/releases/latest"
 RELEASE_ROOT = "https://github.com/deabbo/MTGA_KR_patcher/releases"
 DOWNLOAD_HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
@@ -1122,7 +1122,8 @@ class PatcherWindow(QWidget):
         self.after = Option("패치가 끝나면 Arena 실행")
         self.after.setChecked(checked("after"))
         self.auto = Option("패처를 열면 적용 상태를 확인하고 필요한 패치 후 Arena 실행")
-        self.auto.setChecked(checked("auto"))
+        # New installs and pre-launcher versions have no saved preference.
+        self.auto.setChecked(checked("auto", False))
         outer.addWidget(self.after)
         outer.addWidget(self.auto)
         outer.addStretch()

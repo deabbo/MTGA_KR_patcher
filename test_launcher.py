@@ -432,6 +432,51 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(build.call_count, 2)
             self.assertEqual(self.calls, 2)
 
+    def test_autostart_defaults_off_and_preserves_choice_across_updates(self):
+        settings = desktop.QSettings(str(self.root / "launcher.ini"), desktop.QSettings.IniFormat)
+
+        def open_launcher():
+            start.reset_mock()
+            window = desktop.PatcherWindow()
+            self.addCleanup(window.close)
+            self.app.processEvents()
+            return window
+
+        with patch.object(desktop, "QSettings", return_value=settings), \
+                patch.object(launcher, "discover", return_value=[self.install]), \
+                patch.object(launcher, "store_path", return_value=self.root / "backups"), \
+                patch.object(desktop.PatcherWindow, "start") as start, \
+                patch.object(launcher, "launch") as play:
+            fresh = open_launcher()
+            self.assertFalse(fresh.auto.isChecked())
+            start.assert_not_called()
+
+            # A pre-launcher upgrade has no "auto" setting. A separate
+            # preference to play after a manual patch must not enable it.
+            self.assertFalse(settings.contains("auto"))
+            settings.setValue("after", True)
+            upgraded = open_launcher()
+            self.assertFalse(upgraded.auto.isChecked())
+            self.assertTrue(upgraded.after.isChecked())
+            start.assert_not_called()
+            upgraded.auto.click()
+            start.assert_not_called()
+
+            # The original 1.9.5 key is shared by subsequent launcher versions.
+            self.assertTrue(settings.value("auto", type=bool))
+            with patch.object(desktop, "__version__", "99.0.0"):
+                enabled = open_launcher()
+                self.assertTrue(enabled.auto.isChecked())
+                self.assertTrue(enabled.after.isChecked())
+                start.assert_called_once_with(automatic=True)
+                enabled.auto.click()
+                self.assertFalse(settings.value("auto", type=bool))
+            with patch.object(desktop, "__version__", "99.0.1"):
+                disabled = open_launcher()
+                self.assertFalse(disabled.auto.isChecked())
+                start.assert_not_called()
+                play.assert_not_called()
+
     @patch.object(desktop, "correction_snapshot", return_value=({}, {}))
     def test_automatic_launch_only_on_success(self, snapshot):
         window = desktop.PatcherWindow(interactive=False)

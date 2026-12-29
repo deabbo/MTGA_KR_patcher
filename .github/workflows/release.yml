@@ -30,15 +30,23 @@ jobs:
       - name: Publish verified artifacts
         env:
           GH_TOKEN: ${{ github.token }}
+          REUSED_APK: ${{ needs.android.outputs.reused }}
         run: |
+          set -euo pipefail
           version=$(python -c 'import ast; print(next(n.value.value for n in ast.parse(open("app/mtga_KR_patcher.py").read()).body if isinstance(n,ast.Assign) and getattr(n.targets[0],"id","")=="__version__"))')
+          test "$version" = "$(jq -er '.version' version.json)"
           test "$GITHUB_REF_NAME" = "release/v$version"
           test -s packages/mtga_KR_patcher.exe
           test -s packages/mtga_KR_patcher_mac.zip
           code=$(jq -er '.versionCode' android/version.json)
           previous=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .assets[].name' |
             sed -nE 's/^mtga_KR_patcher-android-([0-9]+)[.]apk$/\1/p' | sort -n | tail -1)
-          [[ $code =~ ^[1-9][0-9]*$ && $code -gt ${previous:-0} ]] || { echo "::error::Increase Android versionCode"; exit 1; }
+          [[ $code =~ ^[1-9][0-9]*$ ]]
+          if [[ $REUSED_APK == true ]]; then
+            test "$code" = "$previous"
+          else
+            [[ $code -gt ${previous:-0} ]] || { echo "::error::Increase Android versionCode"; exit 1; }
+          fi
           test -s "packages/mtga_KR_patcher-android-$code.apk"
           (cd packages && sha256sum -c "mtga_KR_patcher-android-$code.apk.sha256")
           android_version=$(jq -er '.version' android/version.json)
