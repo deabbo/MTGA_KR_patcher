@@ -4,7 +4,8 @@ permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-latest
+    # Keep the universal2 build and verify both slices on an Intel host.
+    runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
